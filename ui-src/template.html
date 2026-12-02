@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sims 4 Mod Scanner</title>
+<style>
+  :root {
+    --bg: #f4f6f3; --panel: #ffffff; --ink: #18221c; --muted: #5d6b62; --line: #dfe5df;
+    --accent: #17a350; --accent-ink: #ffffff; --accent-soft: #e3f5ea;
+    --high: #c8332b; --high-soft: #fbe7e5; --med: #b86e00; --med-soft: #fdf0dc; --low: #4b6bb0; --low-soft: #e6ecf8;
+    --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme=light]) { --bg: #0f1411; --panel: #171e1a; --ink: #e6ede8; --muted: #93a198; --line: #26302a;
+      --accent: #2fc56b; --accent-ink: #06210f; --accent-soft: #163222;
+      --high: #ff7a70; --high-soft: #3a1c1a; --med: #f0b14d; --med-soft: #35290f; --low: #8fb0ff; --low-soft: #1b2440;
+      --shadow: none; }
+  }
+  :root[data-theme=dark] { --bg: #0f1411; --panel: #171e1a; --ink: #e6ede8; --muted: #93a198; --line: #26302a;
+      --accent: #2fc56b; --accent-ink: #06210f; --accent-soft: #163222;
+      --high: #ff7a70; --high-soft: #3a1c1a; --med: #f0b14d; --med-soft: #35290f; --low: #8fb0ff; --low-soft: #1b2440;
+      --shadow: none; }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 120px; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+  .gem { width: 30px; height: 42px; flex: none; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -.01em; }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; box-shadow: var(--shadow); margin-bottom: 18px; }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px; text-align: center; transition: .15s; }
+  .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+  .drop p { margin: 6px 0; color: var(--muted); }
+  code { background: var(--bg); padding: 1px 6px; border-radius: 5px; font-size: 13px; word-break: break-all; }
+  button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 8px 14px; border-radius: 9px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  .primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; padding: 10px 18px; }
+  .primary:hover { filter: brightness(1.05); }
+  .link { border: none; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+  .row-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 14px; }
+  label.f { display: block; font-size: 13px; color: var(--muted); }
+  label.f input[type=date], label.f input[type=text], textarea { display: block; width: 100%; margin-top: 4px; font: inherit; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  textarea { min-height: 90px; font-size: 13px; }
+  .progress { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; margin-top: 10px; }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 10px; }
+  .tile { text-align: left; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); }
+  .tile b { display: block; font-size: 26px; line-height: 1.1; }
+  .tile span { font-size: 13px; color: var(--muted); }
+  .tile.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .tile.zero b { color: var(--muted); }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 18px 0 12px; }
+  .tabs button { border-radius: 99px; padding: 6px 13px; font-size: 14px; }
+  .tabs button.on { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+  .explain { color: var(--muted); font-size: 14px; margin: 0 0 14px; }
+  .group { border: 1px solid var(--line); border-radius: 12px; margin-bottom: 12px; overflow: hidden; background: var(--panel); }
+  .group h3 { margin: 0; font-size: 14px; padding: 10px 14px; background: var(--bg); border-bottom: 1px solid var(--line); font-weight: 600; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .item { display: grid; grid-template-columns: 26px 1fr auto; gap: 10px; align-items: start; padding: 10px 14px; border-top: 1px solid var(--line); }
+  .group .item:first-of-type { border-top: none; }
+  .item input { margin-top: 4px; width: 16px; height: 16px; accent-color: var(--accent); }
+  .name { font-weight: 600; word-break: break-all; }
+  .path { color: var(--muted); font-size: 13px; word-break: break-all; }
+  .note { font-size: 13px; margin-top: 3px; }
+  .meta { text-align: right; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .pill { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 99px; letter-spacing: .02em; text-transform: uppercase; }
+  .p-high { background: var(--high-soft); color: var(--high); } .p-medium { background: var(--med-soft); color: var(--med); }
+  .p-low { background: var(--low-soft); color: var(--low); } .p-keep { background: var(--accent-soft); color: var(--accent); }
+  .empty { text-align: center; padding: 30px; color: var(--muted); }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 12px 20px; display: none; z-index: 5; box-shadow: 0 -4px 20px rgba(0,0,0,.06); }
+  .bar .in { max-width: 1040px; margin: 0 auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .bar .count { flex: 1; min-width: 200px; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; padding: 20px; z-index: 10; }
+  .modal .box { background: var(--panel); border-radius: 14px; max-width: 760px; width: 100%; max-height: 90vh; overflow: auto; padding: 22px; }
+  .modal pre { background: var(--bg); border: 1px solid var(--line); padding: 12px; border-radius: 8px; max-height: 280px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  ol li { margin-bottom: 6px; }
+  .hide { display: none !important; }
+  .ubtn { margin-top: 6px; font-size: 12.5px; padding: 4px 10px; border-radius: 99px; white-space: nowrap; }
+  .ubtn.saved { border-color: var(--accent); color: var(--accent); }
+  .links { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin: 12px 0; }
+  .links a { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); text-decoration: none; font-size: 14px; }
+  .links a:hover { border-color: var(--accent); }
+  .links a small { display: block; color: var(--muted); font-size: 12.5px; }
+  .toasts { position: fixed; right: 20px; bottom: 84px; display: flex; flex-direction: column; gap: 8px; z-index: 20; max-width: min(460px, calc(100vw - 40px)); }
+  .toast { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; padding: 12px 14px; box-shadow: 0 8px 30px rgba(0,0,0,.18); font-size: 14px; }
+  .toast.err { border-left-color: var(--high); }
+  .toast .row-btns { justify-content: flex-start; margin-top: 8px; }
+  .pending { border: 2px solid var(--accent); }
+  .banner { padding: 10px 14px; border-radius: 10px; background: var(--med-soft); color: var(--ink); font-size: 14px; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <svg class="gem" viewBox="0 0 30 42" aria-hidden="true"><polygon points="15,0 30,21 15,42 0,21" fill="#17a350"/><polygon points="15,0 30,21 15,21" fill="#38d27a"/><polygon points="15,21 30,21 15,42" fill="#0e7a3a"/></svg>
+    <h1>Sims 4 Mod Scanner</h1>
+  </header>
+  <p class="sub">Finds duplicate, outdated, broken and clashing mods in your Mods folder. Everything runs on your own computer — no files are uploaded.</p>
+
+  <section class="panel" id="start">
+    <div class="drop" id="drop">
+      <strong style="font-size:17px">Choose your Mods folder</strong>
+      <p>Usually <code>Documents\Electronic Arts\The Sims 4\Mods</code> (or under OneDrive\Documents)</p>
+      <div class="row-btns">
+        <label class="btn primary" for="pick" id="pickBtn">Select Mods folder…</label>
+        <input id="pick" type="file" webkitdirectory directory multiple class="hide">
+        <button id="demo">Try it with a sample folder</button>
+      </div>
+      <p style="font-size:13px;margin-top:12px" id="dropHint">…or drag the folder onto this box. Your browser may ask you to confirm "upload" — that only lets this page read the files locally.</p>
+    </div>
+    <div id="prog" class="hide">
+      <div id="progTxt" style="margin-top:14px"></div>
+      <div class="progress"><div id="progBar"></div></div>
+    </div>
+    <details style="margin-top:16px">
+      <summary>Scan settings</summary>
+      <div class="settings">
+        <label class="f">Date of the latest game patch
+          <input type="date" id="patch" value="2026-10-27">
+          <span>Default: Oct 27, 2026 update (PC 1.129). Change it if EA has released a newer patch. Mods dated before this get checked.</span>
+        </label>
+        <label class="f">Mods folder path (for the cleanup script)
+          <input type="text" id="modsPath" value="%DOCUMENTS%\Electronic Arts\The Sims 4\Mods">
+          <span>%DOCUMENTS% finds your real Documents folder, even if it's in OneDrive. Only change this if your Mods folder is somewhere unusual.</span>
+        </label>
+        <label class="f">Known-broken mods list (optional)
+          <textarea id="brokenList" placeholder="One mod name per line — paste from a post-patch broken mods list"></textarea>
+        </label>
+        <label class="f" style="display:flex;gap:8px;align-items:flex-start">
+          <input type="checkbox" id="incCC" style="margin-top:4px">
+          <span>Also flag CC (hair, clothes, furniture) dated before the patch. Off by default — CC almost never breaks on patches.</span>
+        </label>
+      </div>
+      <label class="f" style="margin-top:14px">Saved mod pages (<span id="linkCount">0</span>) — kept in this browser only
+        <textarea id="linksBackup" placeholder="Click 'Copy backup' to save your mod pages somewhere safe, or paste a backup here and click 'Restore'"></textarea>
+      </label>
+      <div class="row-btns" style="justify-content:flex-start;margin-top:8px">
+        <button id="linksCopy">Copy backup</button><button id="linksRestore">Restore from pasted backup</button>
+      </div>
+      <div style="margin-top:12px"><button id="rescan" class="hide">Re-scan with these settings</button></div>
+    </details>
+  </section>
+
+  <section id="results" class="hide">
+    <div id="banners"></div>
+    <div class="tiles" id="tiles"></div>
+    <div class="tabs" id="tabs"></div>
+    <div id="tabBody"></div>
+  </section>
+</div>
+
+<div class="bar" id="bar"><div class="in">
+  <div class="count" id="selCount"></div>
+  <button id="selNone">Clear selection</button>
+  <button id="csv">Copy report</button>
+  <button class="primary" id="clean">Quarantine selected files…</button>
+</div></div>
+
+<div class="toasts" id="toasts"></div>
+<div class="modal" id="dmodal"><div class="box">
+  <h2 style="margin-top:0">Move to quarantine</h2>
+  <p id="dmText"></p>
+  <p style="font-size:13px;color:var(--muted)">Close The Sims 4 first. Nothing is deleted — files keep their subfolders, and <b>Undo</b> puts them back.</p>
+  <div class="row-btns" style="justify-content:flex-start">
+    <button class="primary" id="dmGo">Move files</button><button id="dmCancel">Cancel</button>
+  </div>
+</div></div>
+
+<div class="modal" id="upd"><div class="box">
+  <h2 style="margin-top:0">Find an update</h2>
+  <p style="margin:0" class="name" id="updName"></p>
+  <p class="path" id="updPath" style="margin:0 0 12px"></p>
+  <div id="updSaved"></div>
+  <label class="f">Search for
+    <input type="text" id="updQuery">
+  </label>
+  <div class="links" id="updLinks"></div>
+  <label class="f">Found the right page? Paste its link to save it for this mod
+    <input type="text" id="updUrl" placeholder="https://…">
+  </label>
+  <p style="font-size:13px;color:var(--muted)">Download the newest file from the creator's page, extract it if it's zipped, and put it in your Mods folder. Leave the old version in quarantine until the new one works.<span class="dt-only hide"><br><b>Using the app?</b> Just download it in your browser — the app spots it in your Downloads folder and offers to install it in the right place.</span></p>
+  <div class="row-btns" style="justify-content:flex-start">
+    <button class="primary" id="updSave">Save link</button>
+    <button id="updForget">Forget saved link</button>
+    <button id="updClose">Close</button>
+  </div>
+</div></div>
+
+<div class="modal" id="modal"><div class="box">
+  <h2 style="margin-top:0">Move selected files to a quarantine folder</h2>
+  <p>A web page can't move files on your PC, so this gives you a short PowerShell script that <b>moves</b> (never deletes) the selected files into a folder on your Desktop, keeping their subfolders.</p>
+  <ol>
+    <li><b>Close The Sims 4</b> first.</li>
+    <li>Click <b>Copy script</b>. Open the Start menu, type <b>PowerShell</b>, open it, right-click inside the window to paste, then press <b>Enter</b>. If you still see <code>&gt;&gt;</code> at the bottom, press Enter once more — that means PowerShell is waiting to run the last block.</li>
+    <li>Launch the game and test. All good? Delete the quarantine folder whenever you like. Something missing? Drag the quarantine folder's contents back into Mods (or run the undo script).</li>
+    <li>Tip: also delete <code>localthumbcache.package</code> in your The Sims 4 folder to clear the cache.</li>
+  </ol>
+  <p style="font-size:13px;color:var(--muted)">On a Mac, use <b>Copy report</b> as a checklist and move the files in Finder.</p>
+  <div class="row-btns" style="justify-content:flex-start">
+    <button class="primary" id="copyPs">Copy script</button>
+    <button id="copyUndo">Copy undo script</button>
+    <button id="closeModal">Close</button>
+  </div>
+  <pre id="psPreview"></pre>
+</div></div>
+
+<script>
+/*CORE*/
+</script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtSize = (b) => b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : b < 1073741824 ? (b / 1048576).toFixed(1) + ' MB' : (b / 1073741824).toFixed(2) + ' GB';
+  const fmtDate = (t) => t ? new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—';
+  let entries = null, R = null, sel = new Set(), tab = 'overview', isDemo = false;
+  const DESKTOP = !!(window.__TAURI__ && window.__TAURI__.core);
+
+  // ---------- input ----------
+  $('pick').addEventListener('change', (e) => {
+    const list = [...e.target.files].map((file) => ({ file, path: file.webkitRelativePath || file.name }));
+    if (list.length) { isDemo = false; run(list); }
+    e.target.value = '';
+  });
+  $('demo').onclick = () => { isDemo = true; run(Core.demoEntries()); };
+  $('rescan').onclick = () => (DESKTOP && modsRoot) ? scanDir(modsRoot, true) : entries && run(entries);
+  const drop = $('drop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', async (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    const roots = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    const out = [];
+    const walk = async (ent, path) => {
+      if (ent.isFile) { const file = await new Promise((res, rej) => ent.file(res, rej)); out.push({ file, path: path + ent.name }); }
+      else if (ent.isDirectory) {
+        const rd = ent.createReader(); let batch;
+        do { batch = await new Promise((res, rej) => rd.readEntries(res, rej)); for (const c of batch) await walk(c, path + ent.name + '/'); } while (batch.length);
+      }
+    };
+    for (const r of roots) await walk(r, '');
+    if (out.length) { isDemo = false; run(roots.length === 1 && roots[0].isDirectory ? out : out.map((o) => ({ ...o, path: 'Mods/' + o.path }))); }
+  });
+
+  // ---------- scan ----------
+  async function run(list, keepTab) {
+    entries = list;
+    $('prog').classList.remove('hide'); $('results').classList.add('hide'); $('bar').style.display = 'none';
+    const pd = $('patch').value ? new Date($('patch').value + 'T00:00:00').getTime() : 0;
+    const t0 = performance.now();
+    R = await Core.scan(list, {
+      patchDate: pd, includeCC: $('incCC').checked,
+      brokenList: $('brokenList').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+    }, ({ phase, done, total }) => {
+      $('progTxt').textContent = `${phase}… ${total > 1 ? done.toLocaleString() + ' / ' + total.toLocaleString() : ''}`;
+      $('progBar').style.width = (total ? (done / total) * 100 : 0) + '%';
+    });
+    R.secs = ((performance.now() - t0) / 1000).toFixed(1);
+    sel = new Set(R.suggested);
+    $('prog').classList.add('hide'); $('rescan').classList.remove('hide');
+    if (!keepTab) tab = 'overview';
+    render();
+    if (!keepTab) $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  // ---------- rendering ----------
+  const TABS = [
+    ['overview', 'Overview'], ['exact', 'Exact duplicates'], ['versions', 'Multiple versions'], ['merged', 'Already in a merged file'],
+    ['outdated', 'Likely outdated'], ['conflicts', 'Conflicts'], ['problems', 'Folder & file problems'], ['updates', 'Update checklist'],
+  ];
+  const counts = () => ({
+    exact: R.exactDupes.reduce((s, g) => s + g.ids.length - 1, 0), versions: R.versionGroups.length, merged: R.contained.length,
+    outdated: R.outdated.length, conflicts: R.conflicts.length, problems: R.problems.length, updates: updateIds().length,
+  });
+  // Mods worth checking for updates: anything outdated, plus anything selected for quarantine (except exact copies and merged duplicates).
+  function updateIds() {
+    const skip = new Set([...R.dupOf.keys(), ...R.containedIds.keys()]);
+    const ids = new Set([...R.outdated.map((o) => o.id), ...[...sel].filter((id) => !skip.has(id) && R.files[id].cls !== 'broken')]);
+    if (isQuarantine()) R.files.forEach((f) => (f.kind === 'package' || f.kind === 'script') && ids.add(f.id));
+    return [...ids].sort((a, b) => R.files[a].name.localeCompare(R.files[b].name));
+  }
+  const isQuarantine = () => /quarantine/i.test(R.stats.root || '');
+
+  function render() {
+    $('results').classList.remove('hide');
+    const c = counts(), s = R.stats;
+    const b = [];
+    if (isDemo) b.push('You\'re looking at a <b>sample Mods folder</b> with planted problems. Pick your real folder above to scan your own mods.');
+    if (!isDemo && s.packages + s.scripts === 0) b.push('No <code>.package</code> or <code>.ts4script</code> files found. Make sure you picked the <b>Mods</b> folder itself.');
+    else if (isQuarantine()) b.push('This looks like your <b>quarantine folder</b>. Open the <b>Update checklist</b> tab to find newer versions of everything in it.');
+    else if (!isDemo && s.root && s.root.toLowerCase() !== 'mods') b.push(`You picked a folder named <b>${esc(s.root)}</b>, not "Mods". Folder-depth checks assume this is your Mods folder.`);
+    if (DESKTOP && pending.size) b.unshift(`<b>${pending.size} update${pending.size > 1 ? 's' : ''} ready to install</b> from your Downloads folder. <button class="link" data-tab="updates">Review and install →</button>`);
+    $('banners').innerHTML = b.map((x) => `<div class="banner">${x}</div>`).join('');
+    const tile = (k, n, label) => `<button class="tile ${tab === k ? 'on' : ''} ${n ? '' : 'zero'}" data-tab="${k}"><b>${n}</b><span>${label}</span></button>`;
+    $('tiles').innerHTML = [
+      `<div class="tile"><b>${(s.packages + s.scripts).toLocaleString()}</b><span>mod files · ${fmtSize(s.bytes)} · ${R.secs}s</span></div>`,
+      tile('exact', c.exact, 'exact duplicate copies'), tile('versions', c.versions, 'mods installed twice (different versions)'),
+      tile('merged', c.merged, 'files already inside a merged package'), tile('outdated', c.outdated, 'likely outdated'),
+      tile('conflicts', c.conflicts, 'mods overriding each other'), tile('problems', c.problems, 'folder / broken-file problems'),
+    ].join('');
+    $('tabs').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}${k !== 'overview' ? ` (${c[k]})` : ''}</button>`).join('');
+    document.querySelectorAll('[data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); });
+    $('tabBody').innerHTML = BODY[tab]();
+    document.querySelectorAll('#tabBody [data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); window.scrollTo({ top: $('tabs').offsetTop - 20 }); });
+    if (DESKTOP) bindDesktopTab();
+    document.querySelectorAll('#tabBody [data-upd]').forEach((el) => el.onclick = () => openUpd(+el.dataset.upd));
+    if ($('copyList')) $('copyList').onclick = () => copy($('copyList'), updateIds().map((id) => {
+      const f = R.files[id], u = getLink(f); return `☐ ${f.name}  —  ${u || 'no page saved yet'}`; }).join('\r\n'));
+    document.querySelectorAll('#tabBody input[data-id]').forEach((el) => el.onchange = () => {
+      const id = +el.dataset.id; el.checked ? sel.add(id) : sel.delete(id); syncChecks(id, el.checked); updateBar();
+    });
+    updateBar();
+  }
+  function syncChecks(id, on) { document.querySelectorAll(`#tabBody input[data-id="${id}"]`).forEach((el) => el.checked = on); }
+
+  function item(id, { pill, note, keep } = {}) {
+    const f = R.files[id]; const dir = f.rel.includes('/') ? f.rel.slice(0, f.rel.lastIndexOf('/')) : '(top of Mods)';
+    return `<div class="item">
+      <input type="checkbox" data-id="${id}" ${sel.has(id) ? 'checked' : ''} title="Select to quarantine">
+      <div><div class="name">${esc(f.name)} ${keep ? '<span class="pill p-keep">keep</span>' : ''} ${pill ? `<span class="pill p-${pill}">${pill}</span>` : ''}</div>
+        <div class="path">${esc(dir)}</div>${note ? `<div class="note">${note}</div>` : ''}</div>
+      <div class="meta">${fmtSize(f.size)}<br>${fmtDate(f.mtime)}${(f.kind === 'package' || f.kind === 'script') && f.cls !== 'broken' ? `<br><button class="ubtn ${getLink(f) ? 'saved' : ''}" data-upd="${id}">${getLink(f) ? 'Mod page ↗' : 'Find update'}</button>` : ''}</div></div>`;
+  }
+  const none = (msg) => `<div class="group"><div class="empty">✓ ${msg}</div></div>`;
+  const CAP = 400;
+  const capNote = (n) => n > CAP ? `<p class="explain">Showing the first ${CAP} of ${n}. <b>Copy report</b> includes all of them.</p>` : '';
+
+  const BODY = {
+    overview() {
+      const c = counts();
+      const lines = [];
+      if (c.exact) lines.push(`<li><b>${c.exact}</b> exact duplicate file(s) — byte-for-byte copies. Safe to remove the extras.</li>`);
+      if (c.versions) lines.push(`<li><b>${c.versions}</b> mod(s) installed more than once in different versions. Keep the newest, remove the rest.</li>`);
+      if (c.merged) lines.push(`<li><b>${c.merged}</b> file(s) whose contents are already inside a merged package.</li>`);
+      const hi = R.outdated.filter((o) => o.level === 'high').length;
+      if (c.outdated) lines.push(`<li><b>${c.outdated}</b> likely outdated (${hi} high risk). Check the creator's page for updates.</li>`);
+      const updBtn = c.updates ? `<p><button class="primary" data-tab="updates">Find updates for ${c.updates} mod${c.updates > 1 ? 's' : ''} →</button></p>` : '';
+      if (c.conflicts) lines.push(`<li><b>${c.conflicts}</b> pair(s) of mods changing the same game data — only one of each pair will work.</li>`);
+      if (c.problems) lines.push(`<li><b>${c.problems}</b> folder or broken-file problem(s).</li>`);
+      return `<div class="panel">
+        ${lines.length ? `<h3 style="margin-top:0">What we found</h3><ul>${lines.join('')}</ul>` : '<h3 style="margin-top:0">✓ No problems found</h3><p>Your Mods folder looks clean.</p>'}
+        ${updBtn}
+        ${R.suggested.size ? `<p><b>${R.suggested.size}</b> file(s) are pre-selected as safe to remove (extra copies, older versions, broken files). Review each tab, adjust the checkboxes, then use <b>Quarantine selected files</b> at the bottom.</p>` : ''}
+        <p class="explain" style="margin:0">Your saves live in a separate folder and are never touched by removing mods. Outdated detection uses file dates and version numbers, so treat it as a checklist, not a verdict.</p>
+      </div>`;
+    },
+    exact() {
+      if (!R.exactDupes.length) return none('No exact duplicates.');
+      return `<p class="explain">These files are identical copies (same bytes). The game loads both, which wastes load time and can cause odd behavior. The extra copies are pre-selected.</p>` +
+        R.exactDupes.slice(0, CAP).map((g) => `<div class="group"><h3>${g.ids.length} identical copies · ${fmtSize(g.size)} each</h3>
+          ${g.ids.map((id) => item(id, { keep: id === g.keep })).join('')}</div>`).join('') + capNote(R.exactDupes.length);
+    },
+    versions() {
+      if (!R.versionGroups.length) return none('No mod is installed more than once.');
+      return `<p class="explain">The same mod appears more than once with different contents — usually an old version left behind after updating. The newest (by ${'version number or file date'}) is kept; older ones are pre-selected.</p>` +
+        R.versionGroups.slice(0, CAP).map((g) => `<div class="group"><h3>${esc(R.files[g.keep].name)} <span style="font-weight:400;color:var(--muted)">— ${esc(g.reasons.join('; '))}. Newest chosen by ${g.by}.</span></h3>
+          ${g.ids.map((id) => item(id, { keep: id === g.keep, pill: id === g.keep ? null : 'high', note: id === g.keep ? '' : 'Older version' })).join('')}</div>`).join('') + capNote(R.versionGroups.length);
+    },
+    merged() {
+      if (!R.contained.length) return none('No unmerged files duplicated inside merged packages.');
+      return `<p class="explain">Every resource in these files, with identical content, is also inside a bigger (merged) package, so you have the same thing twice. The smaller file is pre-selected; keep it instead if you'd rather unmerge.</p>` +
+        R.contained.slice(0, CAP).map((c) => `<div class="group"><h3>Contained in ${esc(R.files[c.outer].name)} (${c.n} resource${c.n > 1 ? 's' : ''})</h3>
+          ${item(c.inner, { pill: 'medium', note: 'Duplicate of content inside the merged file' })}${item(c.outer, { keep: true, note: `Merged package — ${R.files[c.outer].pkg.count.toLocaleString()} resources` })}</div>`).join('') + capNote(R.contained.length);
+    },
+    outdated() {
+      if (!R.outdated.length) return none('Nothing looks outdated.');
+      return `<p class="explain">Flagged by: an older copy next to a newer one, a match with your known-broken list, or a file date before the patch date in Settings (${esc($('patch').value || 'not set')}). Script mods (.ts4script) are the ones that usually break. Check each creator's page before removing — not pre-selected unless a newer copy exists.</p>` +
+        `<div class="group">${R.outdated.slice(0, CAP).map((o) => item(o.id, { pill: o.level, note: o.reasons.map(esc).join('<br>') })).join('')}</div>` + capNote(R.outdated.length);
+    },
+    conflicts() {
+      if (!R.conflicts.length) return none('No mods overriding each other.');
+      return `<p class="explain">These pairs change the exact same game data (same tuning, interaction, or asset). Only one version wins, so one mod silently doesn't work — or things break. Often intentional for default replacements; otherwise pick one. Nothing is pre-selected.</p>` +
+        R.conflicts.slice(0, CAP).map((c) => `<div class="group"><h3><span class="pill p-${c.level}">${c.level}</span>
+          ${c.kind === 'internal' ? `Optional override inside the same mod (usually intentional) — ${c.n.toLocaleString()} resource(s): ${esc(c.types.join(', '))}` : c.kind === 'script' ? `Both include the same Python module(s): <code>${esc(c.types.join(', '))}</code>` : `${c.n.toLocaleString()} shared resource(s): ${esc(c.types.join(', '))}`}</h3>
+          ${item(c.a)}${item(c.b)}</div>`).join('') + capNote(R.conflicts.length);
+    },
+    updates() {
+      const ids = updateIds();
+      const dt = DESKTOP ? desktopUpdatesHtml() : '';
+      if (!ids.length) return dt + (dt ? '' : none('Nothing to update. Mods flagged as outdated or selected for quarantine show up here.'));
+      const saved = ids.filter((id) => getLink(R.files[id])).length;
+      return `<p class="explain">Everything flagged as outdated or selected for quarantine. Click <b>Find update</b> to search for each one, then save the creator's page so next time it's one click. ${saved} of ${ids.length} have a saved page. Tip: scan your quarantine folder later and every mod in it lands here.</p>
+        ${dt}
+        <div class="row-btns" style="justify-content:flex-start;margin:0 0 12px"><button id="copyList">Copy checklist</button></div>
+        <div class="group">${ids.slice(0, CAP).map((id) => item(id, { note: getLink(R.files[id]) ? `Saved page: ${esc(getLink(R.files[id]))}` : '' })).join('')}</div>` + capNote(ids.length);
+    },
+    problems() {
+      if (!R.problems.length) return none('No folder or broken-file problems.');
+      return `<p class="explain">Broken files are pre-selected. Files in the wrong place should be <b>moved</b>, not deleted — fix those by hand.</p>` +
+        `<div class="group">${R.problems.slice(0, CAP).map((p) => item(p.id, { pill: p.level, note: esc(p.msg) })).join('')}</div>` + capNote(R.problems.length);
+    },
+  };
+
+  function updateBar() {
+    const n = sel.size; const bytes = [...sel].reduce((s, id) => s + R.files[id].size, 0);
+    $('bar').style.display = 'block';
+    $('selCount').innerHTML = n ? `<b>${n}</b> file(s) selected · ${fmtSize(bytes)}` : 'No files selected';
+    $('clean').disabled = !n;
+  }
+  $('selNone').onclick = () => { sel.clear(); render(); };
+
+  // ---------- find update ----------
+  const LKEY = 'sims4modscanner.links';
+  let links = {};
+  try { links = JSON.parse(localStorage.getItem(LKEY) || '{}') || {}; } catch { links = {}; }
+  const saveLinks = () => { try { localStorage.setItem(LKEY, JSON.stringify(links)); } catch {} $('linkCount').textContent = Object.keys(links).length; };
+  $('linkCount').textContent = Object.keys(links).length;
+  const linkKey = (f) => f.ext + '|' + (f.norm || f.name.toLowerCase());
+  const getLink = (f) => links[linkKey(f)] || '';
+  function queryFor(f) {
+    let s = f.name.replace(/\.(package|ts4script)$/i, '');
+    s = s.replace(/[\[\](){}]/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.\-+]+/g, ' ');
+    s = s.replace(/\bv(er(sion)?)?\s?\d+(\s\d+)*\b/gi, ' ').replace(/\b\d+(\s\d+)+\b/g, ' ').replace(/\b20[12]\d\b/g, ' ');
+    s = s.replace(/\b(merged|package|ts4script|updated?|latest|final|fixed|copy)\b/gi, ' ');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+  let updFile = null;
+  function renderLinks() {
+    const q = $('updQuery').value.trim(); const e = encodeURIComponent;
+    const g = (site, label, hint) => `<a href="https://www.google.com/search?q=${e(q + ' sims 4' + (site ? ' site:' + site : ' mod download'))}" target="_blank" rel="noopener">${label}<small>${hint}</small></a>`;
+    $('updLinks').innerHTML = [
+      g('curseforge.com', 'CurseForge', 'Official Sims 4 mod hub'), g('patreon.com', 'Patreon', 'Where most creators post updates'),
+      g('tumblr.com', 'Tumblr', 'CC creators\' download posts'), g('modthesims.info', 'Mod The Sims', 'Older and classic mods'),
+      g('thesimsresource.com', 'The Sims Resource', 'Large CC library'), g('', 'Whole web', 'Everything else'),
+    ].join('');
+  }
+  function openUpd(id) { openUpdFile(R.files[id]); }
+  function openUpdFile(f) {
+    updFile = f; const u = getLink(f);
+    $('updName').textContent = f.name; $('updPath').textContent = f.rel;
+    $('updQuery').value = queryFor(f); $('updUrl').value = u; renderLinks();
+    $('updSaved').innerHTML = u && /^https?:\/\//i.test(u) ? `<div class="links" style="margin-top:0"><a href="${esc(u)}" target="_blank" rel="noopener" style="border-color:var(--accent)">Open saved mod page ↗<small>${esc(u)}</small></a></div>` : '';
+    $('upd').style.display = 'flex';
+  }
+  $('updQuery').addEventListener('input', renderLinks);
+  $('updSave').onclick = () => {
+    const u = $('updUrl').value.trim();
+    if (!/^https?:\/\/\S+$/i.test(u)) { $('updUrl').focus(); $('updUrl').style.borderColor = 'var(--high)'; return; }
+    $('updUrl').style.borderColor = ''; links[linkKey(updFile)] = u; saveLinks(); openUpdFile(updFile); render();
+  };
+  $('updForget').onclick = () => { delete links[linkKey(updFile)]; saveLinks(); openUpdFile(updFile); render(); };
+  $('updClose').onclick = () => $('upd').style.display = 'none';
+  $('upd').onclick = (e) => { if (e.target === $('upd')) $('upd').style.display = 'none'; };
+  $('linksCopy').onclick = () => copy($('linksCopy'), JSON.stringify(links, null, 1));
+  $('linksRestore').onclick = () => {
+    try { const o = JSON.parse($('linksBackup').value); if (!o || typeof o !== 'object' || Array.isArray(o)) throw 0;
+      for (const [k, v] of Object.entries(o)) if (typeof v === 'string' && /^https?:\/\//i.test(v)) links[k] = v;
+      saveLinks(); $('linksBackup').value = ''; $('linksRestore').textContent = 'Restored!'; if (R) render();
+    } catch { $('linksRestore').textContent = 'That backup isn\'t valid'; }
+    setTimeout(() => $('linksRestore').textContent = 'Restore from pasted backup', 1800);
+  };
+
+  // ---------- exports ----------
+  const psq = (s) => "'" + s.replace(/'/g, "''") + "'";
+  function psScript(undo) {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const mods = $('modsPath').value.trim().replace(/%DOCUMENTS%/gi, "$([Environment]::GetFolderPath('MyDocuments'))").replace(/%USERPROFILE%/gi, '$env:USERPROFILE');
+    const files = [...sel].map((id) => R.files[id].rel.replace(/\//g, '\\'));
+    const q = "$([Environment]::GetFolderPath('Desktop'))\\Sims4_Mod_Quarantine_" + stamp;
+    return [
+      `# Sims 4 Mod Scanner — ${undo ? 'UNDO: moves quarantined files back into Mods' : 'moves selected files OUT of Mods (nothing is deleted)'}`,
+      `# Generated ${new Date().toLocaleString()} · ${files.length} file(s). Close The Sims 4 before running.`,
+      `$Quarantine = "${q}"`,
+      `$tail = 'Electronic Arts\\The Sims 4\\Mods'`,
+      `# Every place a Mods folder commonly lives (OneDrive moves Documents) — the script uses the one that actually has these files`,
+      `$cands = @("${mods}", (Join-Path ([Environment]::GetFolderPath('MyDocuments')) $tail), "$env:USERPROFILE\\Documents\\$tail", "$env:USERPROFILE\\OneDrive\\Documents\\$tail") | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique`,
+      `$files = @(`, files.map((f) => '  ' + psq(f)).join(',\r\n'), `)`,
+      undo ? `$Mods = $cands | Select-Object -First 1; $best = $files.Count`
+           : `$Mods = $null; $best = 0; foreach ($c in $cands) { $n = @($files | Where-Object { Test-Path -LiteralPath (Join-Path $c $_) }).Count; if ($n -gt $best) { $best = $n; $Mods = $c } }`,
+      `if (-not $Mods) {`,
+      `  Write-Host "None of these files were found in any Mods folder. Checked:" -ForegroundColor Red; $cands | ForEach-Object { Write-Host "  $_" }`,
+      `  if (Test-Path -LiteralPath $Quarantine) { Write-Host "They may already have been moved to: $Quarantine" -ForegroundColor Yellow }`,
+      `  Write-Host "If your Mods folder is somewhere else, put its full path in Scan settings and copy the script again."`,
+      `} else {`,
+      `Write-Host "Using Mods folder: $Mods ($best of $($files.Count) files found there)" -ForegroundColor Cyan`,
+      `$moved = 0`,
+      `foreach ($rel in $files) {`,
+      undo ? `  $src = Join-Path $Quarantine $rel; $dst = Join-Path $Mods $rel` : `  $src = Join-Path $Mods $rel; $dst = Join-Path $Quarantine $rel`,
+      `  if (Test-Path -LiteralPath $src) {`,
+      `    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null`,
+      `    Move-Item -LiteralPath $src -Destination $dst -Force; $moved++; Write-Host "Moved: $rel"`,
+      `  } else { Write-Host "Not found, skipped: $rel" -ForegroundColor Yellow }`,
+      `}`,
+      `Write-Host "Done. Moved $moved of $($files.Count) file(s)." -ForegroundColor Green`,
+      undo ? '' : `Write-Host "Quarantine folder: $Quarantine"`,
+      `}`, '', '',
+    ].join('\r\n');
+  }
+  $('clean').onclick = () => DESKTOP ? desktopQuarantine() : ($('psPreview').textContent = psScript(false), $('modal').style.display = 'flex');
+  $('closeModal').onclick = () => $('modal').style.display = 'none';
+  $('modal').onclick = (e) => { if (e.target === $('modal')) $('modal').style.display = 'none'; };
+  async function copy(btn, text) {
+    const label = btn.textContent;
+    try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied!'; }
+    catch { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); btn.textContent = 'Copied!'; } catch { btn.textContent = 'Copy blocked — select the text below'; } ta.remove(); }
+    setTimeout(() => btn.textContent = label, 1800);
+  }
+  $('copyPs').onclick = () => { $('psPreview').textContent = psScript(false); copy($('copyPs'), psScript(false)); };
+  $('copyUndo').onclick = () => { $('psPreview').textContent = psScript(true); copy($('copyUndo'), psScript(true)); };
+
+  $('csv').onclick = () => {
+    const rows = [['Category', 'Level', 'File', 'Folder', 'Size (bytes)', 'Modified', 'Detail', 'Selected to remove', 'Saved mod page']];
+    const add = (cat, lvl, id, detail) => { const f = R.files[id]; rows.push([cat, lvl, f.name, f.rel, f.size, new Date(f.mtime).toISOString().slice(0, 10), detail, sel.has(id) ? 'yes' : 'no', getLink(f)]); };
+    R.exactDupes.forEach((g) => g.ids.forEach((id) => add('Exact duplicate', id === g.keep ? 'keep' : 'high', id, `${g.ids.length} identical copies`)));
+    R.versionGroups.forEach((g) => g.ids.forEach((id) => add('Multiple versions', id === g.keep ? 'keep' : 'high', id, g.reasons.join('; '))));
+    R.contained.forEach((c) => add('Inside merged package', 'medium', c.inner, 'Contained in ' + R.files[c.outer].rel));
+    R.outdated.forEach((o) => add('Likely outdated', o.level, o.id, o.reasons.join('; ')));
+    R.conflicts.forEach((c) => { add('Conflict', c.level, c.a, 'Overlaps with ' + R.files[c.b].rel + ': ' + c.types.join(', ')); add('Conflict', c.level, c.b, 'Overlaps with ' + R.files[c.a].rel + ': ' + c.types.join(', ')); });
+    R.problems.forEach((p) => add('Folder/file problem', p.level, p.id, p.msg));
+    const tsv = rows.map((r) => r.map((v) => { v = String(v).replace(/[\t\r\n]+/g, ' '); return /^[=+\-@]/.test(v) ? "'" + v : v; }).join('\t')).join('\r\n');
+    copy($('csv'), tsv);
+  };
+  /*DESKTOP*/
+})();
+</script>
+</body>
+</html>

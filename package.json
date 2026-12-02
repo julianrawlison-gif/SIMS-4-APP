@@ -1,0 +1,13 @@
+{
+  "name": "sims4-mod-scanner",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build:ui": "python build_ui.py",
+    "tauri": "tauri",
+    "test": "node tests/core.test.js"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
