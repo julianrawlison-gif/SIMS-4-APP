@@ -35,6 +35,11 @@ Everything runs on your own computer. Nothing is uploaded.
 
 6. **Errors, save loops, Sims resetting?** Play until it happens, quit, reopen the app and scan. The **Error logs** tab reads the game's latest error log automatically. Fix the top item first, then play again and check for a new log.
 
+7. **Troubleshoot tab** (app only):
+   - **Live error alerts.** While you play, the app watches the game's error log and alerts you with a Windows notification the moment a new broken object or failing mod appears.
+   - **Script mods switch.** Turns every `.ts4script` off in one click by moving them to `Mods_Disabled_by_Scanner` next to your Mods folder, and puts them back with one click.
+   - **Guided 50/50 test.** Finds the one mod behind a problem: each round the app switches off half the suspects and clears the game cache, you test the game and click *It's still broken* or *It works now*. It keeps a mod's `.package` and `.ts4script` together, survives closing the app, puts everything back when it's done or stopped, and selects the culprit for quarantine. Close the game before each answer.
+
 Your saved mod pages and the quarantine history stay on your computer.
 
 ## Building it yourself
@@ -72,6 +77,7 @@ ui-src/desktop.js      app-only features: disk access, quarantine, Downloads wat
 build_ui.py            combines the three into ui/index.html (app) and docs/index.html (website)
 src-tauri/src/lib.rs   Rust backend: list/read/hash files, move files, unzip and install updates, watch Downloads
 ui-src/logs-ui.js      Error logs tab
+ui-src/troubleshoot.js Troubleshoot tab: live alerts, script mods switch, guided 50/50 test
 tests/                 engine and log-reader tests, plus a simulated backend for browser testing
 ```
 

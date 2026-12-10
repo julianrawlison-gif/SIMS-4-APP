@@ -35,6 +35,7 @@
   code { background: var(--bg); padding: 1px 6px; border-radius: 5px; font-size: 13px; word-break: break-all; }
   button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 8px 14px; border-radius: 9px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   .primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; padding: 10px 18px; }
   .primary:hover { filter: brightness(1.05); }
   .link { border: none; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
@@ -268,12 +269,13 @@
   // ---------- rendering ----------
   const TABS = [
     ['overview', 'Overview'], ['exact', 'Exact duplicates'], ['versions', 'Multiple versions'], ['merged', 'Already in a merged file'],
-    ['outdated', 'Likely outdated'], ['conflicts', 'Conflicts'], ['problems', 'Folder & file problems'], ['logs', 'Error logs'], ['updates', 'Update checklist'],
+    ['outdated', 'Likely outdated'], ['conflicts', 'Conflicts'], ['problems', 'Folder & file problems'], ['logs', 'Error logs'], ['updates', 'Update checklist'], ['fix', 'Troubleshoot'],
   ];
   const counts = () => ({
     exact: R.exactDupes.reduce((s, g) => s + g.ids.length - 1, 0), versions: R.versionGroups.length, merged: R.contained.length,
     outdated: R.outdated.length, conflicts: R.conflicts.length, problems: R.problems.length, updates: updateIds().length,
     logs: LOG ? LOG.findings.filter((f) => f.level === 'high').length : 0,
+    fix: DESKTOP && (bstate() || load(SKEY, null)) ? 1 : 0,
   });
   // Mods worth checking for updates: anything outdated, plus anything selected for quarantine (except exact copies and merged duplicates).
   function updateIds() {
@@ -293,6 +295,8 @@
     else if (isQuarantine()) b.push('This looks like your <b>quarantine folder</b>. Open the <b>Update checklist</b> tab to find newer versions of everything in it.');
     else if (!isDemo && s.root && s.root.toLowerCase() !== 'mods') b.push(`You picked a folder named <b>${esc(s.root)}</b>, not "Mods". Folder-depth checks assume this is your Mods folder.`);
     if (DESKTOP && pending.size) b.unshift(`<b>${pending.size} update${pending.size > 1 ? 's' : ''} ready to install</b> from your Downloads folder. <button class="link" data-tab="updates">Review and install →</button>`);
+    if (DESKTOP && bstate()) b.unshift(`<b>A guided 50/50 test is in progress</b> (round ${bstate().round}). Some mods are switched off on purpose. <button class="link" data-tab="fix">Continue the test →</button>`);
+    else if (DESKTOP && load(SKEY, null)) b.unshift(`<b>Script mods are switched off</b> for testing. <button class="link" data-tab="fix">Turn them back on →</button>`);
     $('banners').innerHTML = b.map((x) => `<div class="banner">${x}</div>`).join('');
     const tile = (k, n, label) => `<button class="tile ${tab === k ? 'on' : ''} ${n ? '' : 'zero'}" data-tab="${k}"><b>${n}</b><span>${label}</span></button>`;
     $('tiles').innerHTML = [
@@ -301,11 +305,12 @@
       tile('merged', c.merged, 'files already inside a merged package'), tile('outdated', c.outdated, 'likely outdated'),
       tile('conflicts', c.conflicts, 'mods overriding each other'), tile('problems', c.problems, 'folder / broken-file problems'),
     ].join('');
-    $('tabs').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}${k !== 'overview' ? ` (${c[k]})` : ''}</button>`).join('');
+    $('tabs').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}${k === 'overview' || (['logs', 'fix'].includes(k) && !c[k]) ? '' : k === 'fix' ? ' ●' : ` (${c[k]})`}</button>`).join('');
     document.querySelectorAll('[data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); });
     $('tabBody').innerHTML = BODY[tab]();
     document.querySelectorAll('#tabBody [data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); window.scrollTo({ top: $('tabs').offsetTop - 20 }); });
     bindLogsTab();
+    if (DESKTOP) bindFixTab();
     if (DESKTOP) bindDesktopTab();
     document.querySelectorAll('#tabBody [data-upd]').forEach((el) => el.onclick = () => openUpd(+el.dataset.upd));
     if ($('copyList')) $('copyList').onclick = () => copy($('copyList'), updateIds().map((id) => {
@@ -380,6 +385,7 @@
           ${item(c.a)}${item(c.b)}</div>`).join('') + capNote(R.conflicts.length);
     },
     logs() { return logsTabHtml(); },
+    fix() { return fixTabHtml(); },
     updates() {
       const ids = updateIds();
       const dt = DESKTOP ? desktopUpdatesHtml() : '';
@@ -518,6 +524,7 @@
     copy($('csv'), tsv);
   };
   /*LOGS*/
+  /*FIX*/
   /*DESKTOP*/
 })();
 </script>

@@ -1,0 +1,194 @@
+  // ===================== Troubleshoot tab: live alerts, script switch, guided 50/50 test =====================
+  const BKEY = 'sims4modscanner.bisect', SKEY = 'sims4modscanner.scriptsoff';
+  let fixBusy = '', alerted = new Set(), logWatchFor = null;
+  const bstate = () => load(BKEY, null);
+  const keyOfFinding = (f) => f.kind + ':' + (f.object || f.mod || f.module || f.category || '');
+
+  // ---------- live error alerts ----------
+  async function startLogWatch() {
+    if (!DESKTOP || !modsRoot || logWatchFor === modsRoot) return;
+    logWatchFor = modsRoot;
+    try {
+      await T.event.listen('log-updated', (ev) => onLogUpdated(ev.payload));
+      await invoke('watch_logs', { modsRoot });
+    } catch (err) { console.warn('Log watcher unavailable', err); logWatchFor = null; }
+    if (LOG) LOG.findings.forEach((f) => alerted.add(keyOfFinding(f))); // don't alert for errors you've already seen
+  }
+  async function notify(title, body) {
+    try {
+      const n = T.notification; if (!n) return;
+      let ok = await n.isPermissionGranted();
+      if (!ok) ok = (await n.requestPermission()) === 'granted';
+      if (ok) n.sendNotification({ title, body });
+    } catch { /* notifications are a bonus */ }
+  }
+  async function onLogUpdated(d) {
+    if (!modsRoot) return;
+    try { logFiles = await invoke('list_logs', { modsRoot }); } catch {}
+    await readDesktopLog(d.path);
+    const fresh = (LOG ? LOG.findings : []).filter((f) => f.level === 'high' && !alerted.has(keyOfFinding(f)));
+    LOG && LOG.findings.forEach((f) => alerted.add(keyOfFinding(f)));
+    for (const f of fresh.slice(0, 3)) {
+      const what = f.kind === 'object' ? `Broken object: ${f.object}` : f.kind === 'mod' ? `Script mod error: ${f.mod}` : f.kind === 'missing-module' ? `Missing mod code: ${f.module}` : 'New error';
+      toast(`New error while playing — ${what}. See the Error logs tab for the file and what to do.`, true, [['Show me', () => { tab = 'logs'; if (R) render(); }]]);
+      notify('Sims 4 Mod Scanner found a problem', what);
+    }
+  }
+
+  // ---------- helpers ----------
+  const relOf = (e) => e.path.split('/').slice(1).join('/');
+  async function holdDir(part) { return invoke('holding_dir', { modsRoot, part }); }
+  /** Move rels between two roots. If anything fails, put back what did move and report. */
+  async function moveSet(from, to, rels) {
+    if (!rels.length) return { ok: true };
+    const res = await invoke('move_files', { fromRoot: from, toRoot: to, rels });
+    const bad = res.filter((r) => !r.ok);
+    if (bad.length) {
+      const moved = res.filter((r) => r.ok).map((r) => r.rel);
+      if (moved.length) await invoke('move_files', { fromRoot: to, toRoot: from, rels: moved });
+      return { ok: false, error: `${bad.length} file(s) couldn't be moved (${bad[0].error}). Close The Sims 4 and try again.` };
+    }
+    return { ok: true };
+  }
+  async function listHeld(part) {
+    const dir = await holdDir(part);
+    try { return { dir, rels: (await invoke('list_files', { root: dir })).map(relOf) }; } catch { return { dir, rels: [] }; }
+  }
+  const busy = async (msg, fn) => { fixBusy = msg; if (R) render(); try { await fn(); } finally { fixBusy = ''; if (R) render(); } };
+
+  // ---------- script mods switch ----------
+  async function scriptsOff() {
+    if (bstate()) return toast('Finish or stop the 50/50 test first.', true);
+    const rels = R.files.filter((f) => f.kind === 'script').map((f) => f.rel);
+    if (!rels.length) return toast('No script mods found in your Mods folder.');
+    await busy('Turning script mods off…', async () => {
+      const dir = await holdDir('ScriptsOff');
+      const r = await moveSet(modsRoot, dir, rels);
+      if (!r.ok) return toast(r.error, true);
+      store(SKEY, { modsRoot, count: rels.length, when: Date.now() });
+      toast(`Turned off ${rels.length} script mod(s). They're safe in Mods_Disabled_by_Scanner. Start the game and test.`);
+      await scanDir(modsRoot, true);
+    });
+  }
+  async function scriptsOn() {
+    await busy('Turning script mods back on…', async () => {
+      const { dir, rels } = await listHeld('ScriptsOff');
+      const r = await moveSet(dir, modsRoot, rels);
+      if (!r.ok) return toast(r.error, true);
+      store(SKEY, null);
+      toast(`Turned ${rels.length} script mod(s) back on.`);
+      await scanDir(modsRoot, true);
+    });
+  }
+
+  // ---------- guided 50/50 test ----------
+  function buildUnits(scope) {
+    const pick = R.files.filter((f) => (scope === 'cc' ? f.kind === 'package' : scope === 'scripts' ? f.kind === 'script' : f.kind === 'package' || f.kind === 'script'));
+    const groups = new Map(); // keep a mod's .package and .ts4script together
+    for (const f of pick) { const k = dirOf(f.rel) + '|' + f.norm; (groups.get(k) || groups.set(k, []).get(k)).push(f.rel); }
+    if (scope === 'scripts') for (const f of R.files) if (f.kind === 'package') { const g = groups.get(dirOf(f.rel) + '|' + f.norm); if (g) g.push(f.rel); }
+    return [...groups.values()];
+  }
+  async function applyDisabled(st, target) { // make exactly `target` (unit indexes) disabled
+    const cur = new Set(st.disabled), tgt = new Set(target);
+    const off = target.filter((u) => !cur.has(u)).flatMap((u) => st.units[u]);
+    const on = st.disabled.filter((u) => !tgt.has(u)).flatMap((u) => st.units[u]);
+    let r = await moveSet(st.hold, modsRoot, on); if (!r.ok) return r;
+    r = await moveSet(modsRoot, st.hold, off);
+    if (!r.ok) { await moveSet(modsRoot, st.hold, on); return r; } // undo the first half of this step
+    st.disabled = target; return { ok: true };
+  }
+  async function clearCacheQuiet() { try { await invoke('clear_cache', { modsRoot }); } catch {} }
+  async function bisectStart(scope) {
+    if (load(SKEY, null)) return toast('Turn script mods back on before starting a 50/50 test.', true);
+    const units = buildUnits(scope);
+    if (units.length < 2) return toast('Not enough files to split for that choice.', true);
+    await busy('Setting up round 1…', async () => {
+      const st = { modsRoot, scope, units, suspects: units.map((_, i) => i), disabled: [], round: 1, total: Math.ceil(Math.log2(units.length)), hold: await holdDir('Test5050'), started: Date.now() };
+      const r = await applyDisabled(st, st.suspects.slice(0, Math.ceil(st.suspects.length / 2)));
+      if (!r.ok) return toast(r.error, true);
+      await clearCacheQuiet(); store(BKEY, st); await scanDir(modsRoot, true);
+    });
+  }
+  async function bisectAnswer(stillBroken) {
+    const st = bstate(); if (!st) return;
+    await busy('Setting up the next round…', async () => {
+      const D = new Set(st.disabled), on = st.suspects.filter((u) => !D.has(u));
+      const next = stillBroken ? on : st.suspects.filter((u) => D.has(u)); // the problem lives in this half
+      if (stillBroken && !on.length) return toast('Nothing left enabled to blame — the problem may not be caused by these files. Stop the test to restore everything.', true);
+      if (next.length === 1) { // found it: put everything back and select the culprit
+        const r = await applyDisabled(st, []); if (!r.ok) return toast(r.error, true);
+        store(BKEY, null);
+        const culprit = st.units[next[0]];
+        store('sims4modscanner.lastculprit', { rels: culprit, when: Date.now() });
+        await scanDir(modsRoot, true);
+        sel = new Set(R.files.filter((f) => culprit.includes(f.rel)).map((f) => f.id));
+        tab = 'fix'; render();
+        return;
+      }
+      const r = await applyDisabled(st, next.slice(0, Math.ceil(next.length / 2)));
+      if (!r.ok) return toast(r.error, true);
+      st.suspects = next; st.round++; store(BKEY, st);
+      await clearCacheQuiet(); await scanDir(modsRoot, true);
+    });
+  }
+  async function bisectStop() {
+    const st = bstate(); if (!st) return;
+    await busy('Putting everything back…', async () => {
+      const { dir, rels } = await listHeld('Test5050');
+      const r = await moveSet(dir, modsRoot, rels);
+      if (!r.ok) return toast(r.error, true);
+      store(BKEY, null); toast(`Test stopped. ${rels.length} file(s) put back in your Mods folder.`);
+      await scanDir(modsRoot, true);
+    });
+  }
+
+  // ---------- tab ----------
+  function fixTabHtml() {
+    if (!DESKTOP) return `<div class="panel"><h3 style="margin-top:0">Troubleshooting tools are in the Windows app</h3>
+      <p>Live error alerts while you play, a one-click script mods off/on switch, and a guided 50/50 test need to move files on your PC, which a web page can't do. Get the Windows app to use them.</p></div>`;
+    if (!modsRoot) return none('Scan your Mods folder first.');
+    if (fixBusy) return `<div class="panel"><b>${esc(fixBusy)}</b> Please wait — don't open the game yet.</div>`;
+    const st = bstate(), so = load(SKEY, null), last = load('sims4modscanner.lastculprit', null);
+    const scripts = R.files.filter((f) => f.kind === 'script').length;
+    let h = `<div class="panel"><h3 style="margin-top:0">Live error alerts</h3>
+      <p style="margin:0">${logWatchFor ? '✓ On. While you play, the app watches the game\'s error log and alerts you (with a Windows notification) the moment a new broken object or failing mod shows up.' : 'Starting…'}</p></div>`;
+    if (last && Date.now() - last.when < 3 * 864e5 && !st) {
+      const ids = R.files.filter((f) => last.rels.includes(f.rel)).map((f) => f.id);
+      h += `<div class="group pending"><h3>50/50 test result: found it</h3><div style="padding:10px 14px;font-size:14px">The problem comes from ${ids.length > 1 ? 'these files' : 'this file'}. Everything else is back in place. ${ids.length ? 'It\'s selected — click <b>Quarantine selected files</b>, then confirm the game works. Check the creator\'s page for an update with <b>Find update</b>.' : 'It has already been moved out of your Mods folder.'}
+        <div class="row-btns" style="justify-content:flex-start"><button id="clearResult">Hide this result</button></div></div>${ids.map((id) => item(id, { pill: 'high' })).join('')}</div>`;
+    }
+    h += `<div class="panel"><h3 style="margin-top:0">Script mods switch</h3>${st && !so ? '<p style="margin:0">Not available while a 50/50 test is running — finish or stop the test first.</p>' : so
+      ? `<p><b>Script mods are OFF</b> — ${so.count} file(s) are waiting in <code>Mods_Disabled_by_Scanner</code> next to your Mods folder. Test the game, then turn them back on.</p><button class="primary" id="scriptsOn">Turn script mods back on</button>`
+      : `<p>Temporarily take out all ${scripts} script mod(s) (.ts4script) in one click — the fastest way to tell whether a script mod causes a crash, endless loading screen or broken saves. Close The Sims 4 first.</p><button class="primary" id="scriptsOff" ${scripts && !st ? '' : 'disabled'}>Turn script mods off</button>`}</div>`;
+    if (st) {
+      const D = new Set(st.disabled), offN = st.disabled.reduce((s, u) => s + st.units[u].length, 0);
+      const left = Math.max(1, Math.ceil(Math.log2(st.suspects.length)));
+      h += `<div class="group pending"><h3>Guided 50/50 test — round ${st.round} · ${st.suspects.length} suspect${st.suspects.length > 1 ? 's' : ''} left · about ${left} round${left > 1 ? 's' : ''} to go</h3>
+        <div style="padding:12px 14px;font-size:14.5px">
+        <p style="margin-top:0">This round, <b>${offN} file(s)</b> are temporarily switched off. The game's cache has been cleared for you.</p>
+        <ol><li>Start The Sims 4 and try the thing that was broken (for example, load your custom lot).</li>
+        <li>Quit the game completely.</li><li>Tell the app what happened:</li></ol>
+        <div class="row-btns" style="justify-content:flex-start"><button class="primary" id="bStill">It's still broken</button><button class="primary" id="bFixed">It works now</button></div>
+        <p class="explain" style="margin:12px 0 0">Some mods need other mods to work. If the game complains about missing mods during a round, ignore that and answer only about your original problem.</p>
+        <div class="row-btns" style="justify-content:flex-start"><button id="bStop">Stop the test and put everything back</button></div></div></div>`;
+    } else {
+      const n = (s) => buildUnits(s).length, r = (k) => Math.ceil(Math.log2(Math.max(2, k)));
+      h += `<div class="panel"><h3 style="margin-top:0">Guided 50/50 test</h3>
+        <p>Finds the one mod causing a problem by switching off half your mods each round. You test the game and click whether it's still broken; the app keeps track and puts everything back at the end. Nothing is deleted.</p>
+        <p class="explain">What to test first:</p>
+        <div class="row-btns" style="justify-content:flex-start">
+          <button class="primary" data-bscope="scripts" ${so ? 'disabled' : ''}>Script mods (${n('scripts')}, ~${r(n('scripts'))} rounds)</button>
+          <button data-bscope="cc" ${so ? 'disabled' : ''}>CC only (${n('cc')}, ~${r(n('cc'))} rounds)</button>
+          <button data-bscope="all" ${so ? 'disabled' : ''}>Everything (${n('all')}, ~${r(n('all'))} rounds)</button></div>
+        <p class="explain" style="margin:10px 0 0">Tip: for loading screens, crashes and save problems, start with <b>Script mods</b>. If the problem stays even with half of them off every round, run it again with <b>CC only</b>.</p></div>`;
+    }
+    return h;
+  }
+  function bindFixTab() {
+    const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+    on('scriptsOff', scriptsOff); on('scriptsOn', scriptsOn);
+    on('bStill', () => bisectAnswer(true)); on('bFixed', () => bisectAnswer(false)); on('bStop', bisectStop);
+    on('clearResult', () => { store('sims4modscanner.lastculprit', null); render(); });
+    document.querySelectorAll('#tabBody [data-bscope]').forEach((b) => b.onclick = () => bisectStart(b.dataset.bscope));
+  }

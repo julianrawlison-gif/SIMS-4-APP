@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 const MOD_EXTS: [&str; 5] = ["package", "ts4script", "zip", "rar", "7z"];
 const INSTALL_EXTS: [&str; 2] = ["package", "ts4script"];
@@ -329,13 +329,18 @@ fn list_logs(mods_root: String) -> Vec<Download> {
 
 #[derive(Default)]
 struct WatchState {
-    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    watchers: Mutex<Vec<notify::RecommendedWatcher>>,
     seen: Mutex<HashSet<String>>,
 }
 
-/// Watch the Downloads folder and emit "download-ready" once a new mod file has finished downloading.
-#[tauri::command]
-fn watch_downloads(app: AppHandle, state: State<'_, WatchState>, dir: String) -> Result<(), String> {
+fn is_log_name(p: &Path) -> bool {
+    let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    (n.starts_with("lastexception") || n.starts_with("lastuiexception")) && n.ends_with(".txt")
+}
+
+/// Watch `dir` (not its subfolders). For each matching file that is created or changed, wait until it stops
+/// growing, then emit `event` with the file's details. Used for Downloads and for the game's error logs.
+fn start_watch(app: &AppHandle, dir: &Path, matches: fn(&Path) -> bool, event: &'static str) -> Result<(), String> {
     use notify::{EventKind, RecursiveMode, Watcher};
     let handle = app.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -344,24 +349,23 @@ fn watch_downloads(app: AppHandle, state: State<'_, WatchState>, dir: String) ->
             return;
         }
         for p in ev.paths {
-            if !MOD_EXTS.contains(&ext_of(&p).as_str()) {
+            if !matches(&p) {
                 continue;
             }
-            let key = p.to_string_lossy().to_string();
-            let st = handle.state::<WatchState>();
-            if !st.seen.lock().map(|mut s| s.insert(key.clone())).unwrap_or(false) {
-                continue;
+            let key = format!("{event}|{}", p.to_string_lossy());
+            if !handle.state::<WatchState>().seen.lock().map(|mut s| s.insert(key.clone())).unwrap_or(false) {
+                continue; // already waiting on this file
             }
             let h = handle.clone();
-            // Wait until the size stops changing, so we never hand over a half-written file.
+            // Wait until the size stops changing, so a half-written file is never handed over.
             std::thread::spawn(move || {
                 let mut last = u64::MAX;
-                for _ in 0..120 {
+                for _ in 0..240 {
                     std::thread::sleep(Duration::from_millis(1500));
                     let Ok(m) = fs::metadata(&p) else { break };
                     if m.len() == last && m.len() > 0 {
-                        let _ = h.emit("download-ready", Download {
-                            path: key.clone(),
+                        let _ = h.emit(event, Download {
+                            path: p.to_string_lossy().to_string(),
                             name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
                             size: m.len(),
                             mtime: mtime_ms(&m),
@@ -370,17 +374,49 @@ fn watch_downloads(app: AppHandle, state: State<'_, WatchState>, dir: String) ->
                     }
                     last = m.len();
                 }
-                // Allow the same path to be reported again if it is re-downloaded later.
                 if let Ok(mut s) = h.state::<WatchState>().seen.lock() {
-                    s.remove(&key);
+                    s.remove(&key); // report again if it changes later
                 }
             });
         }
     })
     .map_err(|e| e.to_string())?;
-    watcher.watch(Path::new(&dir), RecursiveMode::NonRecursive).map_err(|e| e.to_string())?;
-    *state.watcher.lock().map_err(|e| e.to_string())? = Some(watcher);
+    watcher.watch(dir, RecursiveMode::NonRecursive).map_err(|e| e.to_string())?;
+    app.state::<WatchState>().watchers.lock().map_err(|e| e.to_string())?.push(watcher);
     Ok(())
+}
+
+/// Emit "download-ready" once a new mod file has finished downloading.
+#[tauri::command]
+fn watch_downloads(app: AppHandle, dir: String) -> Result<(), String> {
+    start_watch(&app, Path::new(&dir), |p| MOD_EXTS.contains(&ext_of(p).as_str()), "download-ready")
+}
+
+/// Emit "log-updated" whenever the game writes to an error log (while you play).
+#[tauri::command]
+fn watch_logs(app: AppHandle, mods_root: String) -> Result<(), String> {
+    let dir = Path::new(&mods_root).parent().ok_or("No folder above Mods")?.to_path_buf();
+    start_watch(&app, &dir, is_log_name, "log-updated")
+}
+
+/// Holding folder for mods switched off by the app: next to Mods, so the game never loads it.
+#[tauri::command]
+fn holding_dir(mods_root: String, part: String) -> Result<String, String> {
+    let base = Path::new(&mods_root).parent().ok_or("No folder above Mods")?;
+    let part = safe_rel(&part)?;
+    Ok(base.join("Mods_Disabled_by_Scanner").join(part).to_string_lossy().to_string())
+}
+
+/// Delete the game's thumbnail cache (the game rebuilds it). Returns true if a file was removed.
+#[tauri::command]
+fn clear_cache(mods_root: String) -> Result<bool, String> {
+    let base = Path::new(&mods_root).parent().ok_or("No folder above Mods")?;
+    let f = base.join("localthumbcache.package");
+    if f.is_file() {
+        fs::remove_file(&f).map_err(|e| format!("Couldn't delete the cache (is the game open?): {e}"))?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -388,10 +424,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(WatchState::default())
         .invoke_handler(tauri::generate_handler![
             default_dirs,
             quarantine_dir,
+            holding_dir,
             list_files,
             read_range,
             sha256_file,
@@ -400,7 +438,9 @@ pub fn run() {
             install_update,
             recent_downloads,
             list_logs,
-            watch_downloads
+            clear_cache,
+            watch_downloads,
+            watch_logs
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sims 4 Mod Scanner");
@@ -416,6 +456,22 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn holding_folder_and_cache_stay_next_to_mods() {
+        let d = tmp("hold");
+        let mods = d.join("The Sims 4").join("Mods");
+        fs::create_dir_all(&mods).unwrap();
+        let m = mods.to_string_lossy().to_string();
+        let h = holding_dir(m.clone(), "ScriptsOff".into()).unwrap();
+        assert_eq!(PathBuf::from(h), d.join("The Sims 4").join("Mods_Disabled_by_Scanner").join("ScriptsOff"));
+        assert!(holding_dir(m.clone(), "../x".into()).is_err());
+        assert!(!clear_cache(m.clone()).unwrap());
+        fs::write(d.join("The Sims 4").join("localthumbcache.package"), b"c").unwrap();
+        assert!(clear_cache(m).unwrap() && !d.join("The Sims 4").join("localthumbcache.package").exists());
+        assert!(is_log_name(Path::new("lastException_123.txt")) && is_log_name(Path::new("lastUIException.txt")));
+        assert!(!is_log_name(Path::new("lastException.html")) && !is_log_name(Path::new("notes.txt")));
     }
 
     #[test]

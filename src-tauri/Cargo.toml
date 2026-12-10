@@ -1,6 +1,6 @@
 [package]
 name = "sims4-mod-scanner"
-version = "0.2.0"
+version = "0.3.0"
 description = "Finds duplicate, outdated, broken and clashing Sims 4 mods, and installs updates"
 edition = "2021"
 
@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 walkdir = "2"

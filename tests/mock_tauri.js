@@ -20,7 +20,7 @@
       return out; },
     read_range: ({ path, start, len }) => FS.get(path).blob.slice(start, start + len).arrayBuffer(),
     sha256_file: async ({ path }) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', await FS.get(path).blob.arrayBuffer())), (b) => b.toString(16).padStart(2, '0')).join(''),
-    move_files: ({ fromRoot, toRoot, rels }) => rels.map((rel) => { const src = fromRoot + '\\' + rel.replace(/\//g, '\\');
+    move_files: ({ fromRoot, toRoot, rels }) => rels.map((rel) => { if (rel === window.__failRel) return { rel, ok: false, error: 'file in use' }; const src = fromRoot + '\\' + rel.replace(/\//g, '\\');
       if (!FS.has(src)) return { rel, ok: false, error: 'Not found' };
       const dst = toRoot + '\\' + rel.replace(/\//g, '\\'); FS.set(dst, FS.get(src)); FS.delete(src); return { rel, ok: true, dest: dst }; }),
     zip_entries: ({ path }) => path.includes('Realistic') ? ['realistic_autonomy.package'] : path.includes('vacation') ? [] : [],
@@ -32,12 +32,16 @@
     recent_downloads: ({ dir }) => [...FS].filter(([a]) => a.startsWith(dir + '\\') && ['package', 'ts4script', 'zip', 'rar', '7z'].includes(ext(a)))
       .map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
     watch_downloads: () => null,
+    watch_logs: () => null,
+    holding_dir: ({ modsRoot, part }) => modsRoot.replace(/\\Mods$/, '') + '\\Mods_Disabled_by_Scanner\\' + part,
+    clear_cache: ({ modsRoot }) => { const k = modsRoot.replace(/\\Mods$/, '') + '\\localthumbcache.package'; return FS.delete(k); },
     list_logs: () => [...FS].filter(([a]) => /\\lastException[^\\]*\.txt$/i.test(a)).map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
   };
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => { window.__calls.push([cmd, args]); const h = handlers[cmd]; if (!h) throw 'no ' + cmd; return h(args || {}); } },
     dialog: { open: async () => MODS },
     opener: { openUrl: async (u) => window.__calls.push(['openUrl', u]), revealItemInDir: async (p) => window.__calls.push(['reveal', p]) },
+    notification: { isPermissionGranted: async () => true, requestPermission: async () => 'granted', sendNotification: (n) => window.__calls.push(['notify', n]) },
     event: { listen: async (n, cb) => { listeners[n] = cb; return () => {}; } },
   };
   window.__emit = (n, payload) => listeners[n] && listeners[n]({ payload });
