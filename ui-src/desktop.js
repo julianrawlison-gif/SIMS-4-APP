@@ -72,6 +72,7 @@
     isDemo = false;
     await run(list.map((e) => ({ path: e.path, file: new DiskFile(e) })), keepTab);
     if (!checkedOnce && dirs.downloads) { checkedOnce = true; checkDownloads(true); }
+    loadDesktopLogs(false);
   }
 
   // ---------- quarantine ----------

@@ -268,11 +268,12 @@
   // ---------- rendering ----------
   const TABS = [
     ['overview', 'Overview'], ['exact', 'Exact duplicates'], ['versions', 'Multiple versions'], ['merged', 'Already in a merged file'],
-    ['outdated', 'Likely outdated'], ['conflicts', 'Conflicts'], ['problems', 'Folder & file problems'], ['updates', 'Update checklist'],
+    ['outdated', 'Likely outdated'], ['conflicts', 'Conflicts'], ['problems', 'Folder & file problems'], ['logs', 'Error logs'], ['updates', 'Update checklist'],
   ];
   const counts = () => ({
     exact: R.exactDupes.reduce((s, g) => s + g.ids.length - 1, 0), versions: R.versionGroups.length, merged: R.contained.length,
     outdated: R.outdated.length, conflicts: R.conflicts.length, problems: R.problems.length, updates: updateIds().length,
+    logs: LOG ? LOG.findings.filter((f) => f.level === 'high').length : 0,
   });
   // Mods worth checking for updates: anything outdated, plus anything selected for quarantine (except exact copies and merged duplicates).
   function updateIds() {
@@ -304,6 +305,7 @@
     document.querySelectorAll('[data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); });
     $('tabBody').innerHTML = BODY[tab]();
     document.querySelectorAll('#tabBody [data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); window.scrollTo({ top: $('tabs').offsetTop - 20 }); });
+    bindLogsTab();
     if (DESKTOP) bindDesktopTab();
     document.querySelectorAll('#tabBody [data-upd]').forEach((el) => el.onclick = () => openUpd(+el.dataset.upd));
     if ($('copyList')) $('copyList').onclick = () => copy($('copyList'), updateIds().map((id) => {
@@ -339,6 +341,7 @@
       const updBtn = c.updates ? `<p><button class="primary" data-tab="updates">Find updates for ${c.updates} mod${c.updates > 1 ? 's' : ''} →</button></p>` : '';
       if (c.conflicts) lines.push(`<li><b>${c.conflicts}</b> pair(s) of mods changing the same game data — only one of each pair will work.</li>`);
       if (c.problems) lines.push(`<li><b>${c.problems}</b> folder or broken-file problem(s).</li>`);
+      if (c.logs) lines.push(`<li>The game's error log points to <b>${c.logs}</b> likely cause(s) of errors. <button class="link" data-tab="logs">See Error logs →</button></li>`);
       return `<div class="panel">
         ${lines.length ? `<h3 style="margin-top:0">What we found</h3><ul>${lines.join('')}</ul>` : '<h3 style="margin-top:0">✓ No problems found</h3><p>Your Mods folder looks clean.</p>'}
         ${updBtn}
@@ -376,6 +379,7 @@
           ${c.kind === 'internal' ? `Optional override inside the same mod (usually intentional) — ${c.n.toLocaleString()} resource(s): ${esc(c.types.join(', '))}` : c.kind === 'script' ? `Both include the same Python module(s): <code>${esc(c.types.join(', '))}</code>` : `${c.n.toLocaleString()} shared resource(s): ${esc(c.types.join(', '))}`}</h3>
           ${item(c.a)}${item(c.b)}</div>`).join('') + capNote(R.conflicts.length);
     },
+    logs() { return logsTabHtml(); },
     updates() {
       const ids = updateIds();
       const dt = DESKTOP ? desktopUpdatesHtml() : '';
@@ -513,6 +517,7 @@
     const tsv = rows.map((r) => r.map((v) => { v = String(v).replace(/[\t\r\n]+/g, ' '); return /^[=+\-@]/.test(v) ? "'" + v : v; }).join('\t')).join('\r\n');
     copy($('csv'), tsv);
   };
+  /*LOGS*/
   /*DESKTOP*/
 })();
 </script>

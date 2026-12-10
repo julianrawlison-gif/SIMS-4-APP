@@ -305,6 +305,28 @@ fn recent_downloads(dir: String, days: u64) -> Vec<Download> {
     out
 }
 
+/// The game's error logs (lastException*.txt, lastUIException*.txt) in the folder above Mods, newest first.
+#[tauri::command]
+fn list_logs(mods_root: String) -> Vec<Download> {
+    let Some(dir) = Path::new(&mods_root).parent() else { return Vec::new() };
+    let mut out: Vec<Download> = fs::read_dir(dir)
+        .map(|rd| rd.filter_map(Result::ok).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if !(lower.starts_with("lastexception") || lower.starts_with("lastuiexception")) || !lower.ends_with(".txt") {
+                return None;
+            }
+            let m = e.metadata().ok()?;
+            Some(Download { path: e.path().to_string_lossy().to_string(), name, size: m.len(), mtime: mtime_ms(&m) })
+        })
+        .collect();
+    out.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
 #[derive(Default)]
 struct WatchState {
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -377,6 +399,7 @@ pub fn run() {
             zip_entries,
             install_update,
             recent_downloads,
+            list_logs,
             watch_downloads
         ])
         .run(tauri::generate_context!())

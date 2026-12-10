@@ -226,6 +226,7 @@ const Core = (() => {
     0x2F7D0004, 0x220557DA, 0x01661233, 0x01D10F34, 0x01D0E75D, 0x02019972, 0xD382BF57, 0x03B4C61D, 0xD3044521,
     0x8EAF13DE, 0x0354796A, 0xAC16FBEC, 0x0355E0A6]);
   const CC_MARKERS = new Set([0x034AEECB, 0xC0DB5AE7, 0x319E4F1D]); // CAS part / object def / catalog
+  const OBJ_TYPES = new Set([0xC0DB5AE7, 0xB61DE6B4]); // object definition + object tuning: where object names live
   const typeName = (t) => TYPE_NAMES[t] || ('Type 0x' + hex8(t));
 
   async function readSlice(file, start, len) {
@@ -249,7 +250,7 @@ const Core = (() => {
     const count = dv.getUint32(36, true);
     const indexSize = dv.getUint32(44, true);
     const indexPos = dv.getUint32(64, true) || dv.getUint32(40, true);
-    if (count === 0) return { ok: true, count: 0, keys: [], fps: [], types: {} };
+    if (count === 0) return { ok: true, count: 0, keys: [], fps: [], types: {}, objEntries: [] };
     if (indexPos + indexSize > file.size || indexSize < 4)
       return { ok: false, error: 'Package index is cut off — incomplete download, re-download it' };
     const idx = await readSlice(file, indexPos, indexSize);
@@ -262,7 +263,7 @@ const Core = (() => {
       const cType = flags & 1 ? u32() : null;
       const cGroup = flags & 2 ? u32() : null;
       const cHi = flags & 4 ? u32() : null;
-      const keys = []; const fps = []; const types = {}; let badData = 0;
+      const keys = []; const fps = []; const types = {}; const objEntries = []; let badData = 0;
       for (let i = 0; i < count; i++) {
         const type = cType ?? u32(); const group = cGroup ?? u32(); const hi = cHi ?? u32(); const lo = u32();
         const pos = u32(); let size = u32(); const mem = u32();
@@ -272,10 +273,11 @@ const Core = (() => {
         if (comp === 0xFFE0) continue; // deleted record
         if (pos + size > file.size) badData++;
         keys.push(hex8(type) + ':' + hex8(group) + ':' + hex8(hi) + hex8(lo)); fps.push((size & 0x7fffffff) + ':' + mem);
+        if (OBJ_TYPES.has(type)) objEntries.push({ pos, size, mem, comp });
         types[type] = (types[type] || 0) + 1;
       }
       if (badData) return { ok: false, error: `${badData} resource(s) point past the end of the file — corrupt or truncated` };
-      return { ok: true, count: keys.length, keys, fps, types };
+      return { ok: true, count: keys.length, keys, fps, types, objEntries };
     } catch (e) {
       return { ok: false, error: 'Package index is unreadable — corrupt file' };
     }
@@ -524,16 +526,185 @@ const Core = (() => {
     return { files, exactDupes, versionGroups, contained, conflicts, outdated, problems, suggested, stats, dupOf, olderVersion, containedIds };
   }
 
+  // ======================= game error logs (lastException*.txt) =======================
+  const ent = (s) => s.replace(/&#13;/g, '').replace(/&#10;/g, '\n').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  const NOT_OBJECTS = new Set(['at', 'function', 'none', 'object', 'sim', 'id']);
+
+  /** Split a log file into reports and pull out what matters from each one. */
+  function parseLog(text, fileName = '') {
+    const tag = (s, t) => { const m = s.match(new RegExp('<' + t + '>([\\s\\S]*?)</' + t + '>')); return m ? m[1] : ''; };
+    const out = [];
+    for (const m of String(text).matchAll(/<report>([\s\S]*?)<\/report>/g)) {
+      const r = m[1];
+      out.push(readReport({ file: fileName, type: tag(r, 'type'), time: tag(r, 'createtime'), category: tag(r, 'categoryid'),
+        build: tag(r, 'buildsignature'), data: ent(tag(r, 'desyncdata') || tag(r, 'exceptiondata') || tag(r, 'data')) }));
+    }
+    return out;
+  }
+
+  function readReport(r) {
+    const d = r.data;
+    r.message = (d.split('\n')[0] || '').trim();
+    const ex = d.match(/\(([A-Z]\w*(?:Error|Exception)): ([^\n]*?)\)\s*(?:\n|$)/) || d.match(/\b([A-Z]\w*(?:Error|Exception)): ([^\n]*?)(?:rtim=|\n|$)/);
+    r.errType = ex ? ex[1] : ''; r.errText = ex ? ex[2].trim() : '';
+    r.frames = [...d.matchAll(/File "([^"]+)", line (\d+), in ([\w<>.]+)/g)].map(([, path, line, fn]) => {
+      const mod = /^\.[\\/]/.test(path) || /[\\/]Mods[\\/]/i.test(path) || /\.ts4script/i.test(path);
+      let modName = '', inner = '';
+      if (mod) {
+        const segs = path.replace(/^\.[\\/]/, '').split(/[\\/]/);
+        const zi = segs.findIndex((s) => /\.ts4script$/i.test(s));
+        const rest = zi >= 0 ? segs.slice(zi + 1) : segs.slice(1);
+        modName = zi >= 0 ? segs[zi].replace(/\.ts4script$/i, '') : segs[0];
+        inner = rest.join('/').replace(/\.pyc?$/i, '').toLowerCase();
+      }
+      return { path, line: +line, fn, mod, modName, inner };
+    });
+    const last = r.frames[r.frames.length - 1];
+    r.inModCode = !!(last && last.mod);
+    r.objects = [...new Set([...d.matchAll(/\b([A-Za-z_][\w\-]*):0x[0-9a-fA-F]{6,}/g)].map((m) => m[1]).filter((n) => !NOT_OBJECTS.has(n.toLowerCase())))];
+    const j = d.match(/Unable to find joint (\S+?)'? on ([A-Za-z_][\w\-]*):0x/);
+    r.joint = j ? j[1] : '';
+    const mm = (r.errType === 'ModuleNotFoundError' || r.errType === 'ImportError') && r.errText.match(/No module named '([^']+)'/);
+    r.missingModule = mm ? mm[1] : '';
+    const se = d.match(/Num Save Errors: (\d+)/), le = d.match(/Num Load Errors: (\d+)/);
+    r.saveErrors = se ? +se[1] : 0; r.loadErrors = le ? +le[1] : 0;
+    const v = (r.build || '').match(/(\d+\.\d+\.\d+\.\d+)-/); r.gameVersion = v ? v[1] : '';
+    const cat = r.category.toLowerCase();
+    r.kind = r.joint ? 'object-model'
+      : r.missingModule ? 'missing-module'
+      : /generating potential interactions for/i.test(r.message) && r.objects.length ? 'object-interactions'
+      : r.inModCode ? 'mod-code'
+      : /whims_tracker|whim_/.test(cat) || /whims_tracker\.py/.test(d) && /guid64/.test(r.errText) ? 'wants'
+      : /posture_graph|part\.py|transition_sequence|caches\.py|algos\.py|routing/.test(cat) ? 'routing'
+      : 'other';
+    return r;
+  }
+
+  /** Group reports into findings, ranked by how likely each one is the real cause. */
+  function diagnose(reports, R) {
+    const scripts = R ? R.files.filter((f) => f.script && f.script.ok) : [];
+    const scriptFor = (fr) => scripts.filter((f) => {
+      if (fr.modName && f.name.replace(/\.ts4script$/i, '').toLowerCase() === fr.modName.toLowerCase()) return true;
+      return !!fr.inner && f.script.modules.some((m) => m === fr.inner || fr.inner.endsWith('/' + m) || m.endsWith('/' + fr.inner));
+    }).map((f) => f.id);
+    const times = (rs) => rs.map((r) => r.time).filter(Boolean).sort();
+    const F = new Map(); // key -> finding
+    const add = (key, base, r) => {
+      let f = F.get(key); if (!f) F.set(key, f = { ...base, reports: [], fileIds: [] });
+      f.reports.push(r);
+    };
+    for (const r of reports) {
+      if (r.kind === 'object-model') {
+        const o = r.objects.find((n) => r.message.includes(n)) || r.objects[0];
+        add('obj:' + o, { kind: 'object', object: o, level: 'high' }, r); F.get('obj:' + o).joint = r.joint;
+      } else if (r.kind === 'object-interactions') {
+        for (const o of r.objects) add('obj:' + o, { kind: 'object', object: o, level: 'high' }, r);
+      } else if (r.kind === 'missing-module') {
+        add('mm:' + r.missingModule, { kind: 'missing-module', module: r.missingModule, level: 'high' }, r);
+      } else if (r.kind === 'mod-code') {
+        const fr = r.frames[r.frames.length - 1];
+        add('mod:' + fr.modName, { kind: 'mod', mod: fr.modName, level: 'high', frame: fr }, r);
+      } else if (r.kind === 'wants') add('wants', { kind: 'wants', level: 'medium' }, r);
+      else if (r.kind === 'routing') add('routing', { kind: 'routing', level: 'medium' }, r);
+      else add('other:' + (r.category || r.errType || 'unknown'), { kind: 'other', category: r.category || r.errType, level: 'low' }, r);
+      // mods that only appear part-way through the trail: involved, probably not the cause
+      if (r.kind !== 'mod-code') for (const fr of r.frames) if (fr.mod) {
+        const k = 'via:' + fr.modName; add(k, { kind: 'mod-via', mod: fr.modName, level: 'low', frame: fr }, r);
+      }
+    }
+    for (const f of F.values()) {
+      f.reports = [...new Set(f.reports)];
+      f.count = f.reports.length; const t = times(f.reports); f.first = t[0] || ''; f.last = t[t.length - 1] || '';
+      if (f.kind === 'mod' || f.kind === 'mod-via') f.fileIds = scriptFor(f.frame);
+      if (f.kind === 'missing-module') f.fileIds = scripts.filter((s) => s.script.modules.some((m) => m.startsWith(f.module.replace(/\./g, '/')))).map((s) => s.id);
+    }
+    // a mod already listed as a real culprit doesn't need a second "passing through" entry
+    for (const k of [...F.keys()]) if (k.startsWith('via:') && F.has('mod:' + k.slice(4))) F.delete(k);
+    const objectCount = [...F.values()].filter((f) => f.kind === 'object').length;
+    if (F.has('routing')) F.get('routing').linkedToObjects = objectCount > 0;
+    const rank = { high: 0, medium: 1, low: 2 };
+    const firstTime = times(reports)[0];
+    for (const f of F.values()) f.firstInSession = !!firstTime && f.first === firstTime;
+    // A broken object model is usually the root cause: routing errors follow from it. Earliest errors come next.
+    const pri = (f) => (f.kind === 'object' && f.joint ? 0 : 1);
+    const list = [...F.values()].sort((a, b) => rank[a.level] - rank[b.level] || pri(a) - pri(b)
+      || (b.firstInSession - a.firstInSession) || b.count - a.count);
+    const all = times(reports);
+    return {
+      findings: list,
+      summary: {
+        reports: reports.length, first: all[0] || '', last: all[all.length - 1] || '',
+        gameVersion: (reports.find((r) => r.gameVersion) || {}).gameVersion || '',
+        saveErrors: Math.max(0, ...reports.map((r) => r.saveErrors)), loadErrors: Math.max(0, ...reports.map((r) => r.loadErrors)),
+        modded: reports.some((r) => /Modded: True/.test(r.data)),
+      },
+    };
+  }
+
+  // ---------- decompression of package resources ----------
+  function refpack(src) { // EA's RefPack/QFS compression
+    let p = 2; const big = src[0] & 0x80;
+    let size = 0; for (let i = 0; i < (big ? 4 : 3); i++) size = size * 256 + src[p++];
+    const out = new Uint8Array(size); let o = 0;
+    while (p < src.length && o < size) {
+      const b0 = src[p++]; let plain, copy = 0, off = 0;
+      if (b0 < 0x80) { const b1 = src[p++]; plain = b0 & 3; copy = ((b0 & 0x1C) >> 2) + 3; off = ((b0 & 0x60) << 3) + b1 + 1; }
+      else if (b0 < 0xC0) { const b1 = src[p++], b2 = src[p++]; plain = (b1 & 0xC0) >> 6; copy = (b0 & 0x3F) + 4; off = ((b1 & 0x3F) << 8) + b2 + 1; }
+      else if (b0 < 0xE0) { const b1 = src[p++], b2 = src[p++], b3 = src[p++]; plain = b0 & 3; copy = ((b0 & 0x0C) << 6) + b3 + 5; off = ((b0 & 0x10) << 12) + (b1 << 8) + b2 + 1; }
+      else if (b0 < 0xFC) plain = ((b0 & 0x1F) << 2) + 4;
+      else plain = b0 & 3;
+      for (let i = 0; i < plain && o < size; i++) out[o++] = src[p++];
+      for (let i = 0; i < copy && o < size; i++, o++) out[o] = out[o - off];
+      if (b0 >= 0xFC) break;
+    }
+    return out.subarray(0, o);
+  }
+  async function inflate(u8) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('zlib not supported here');
+    const s = new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate'));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  }
+  async function resourceData(file, e) {
+    const raw = new Uint8Array(await file.slice(e.pos, e.pos + (e.size & 0x7fffffff)).arrayBuffer());
+    if (e.comp === 0) return raw;
+    if (e.comp === 0x5A42) return inflate(raw);
+    if (e.comp === 0xFFFF || e.comp === 0xFFFE) return refpack(raw);
+    return raw;
+  }
+
+  /** Look inside object definitions/tuning of every package for the object names from a log. */
+  async function findObjects(names, R, onProgress = () => {}) {
+    const found = new Map(names.map((n) => [n, []]));
+    if (!names.length || !R) return found;
+    const want = names.map((n) => ({ n, re: new RegExp('(^|[^A-Za-z0-9_])' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-z0-9_])') }));
+    const pk = R.files.filter((f) => f.pkg && f.pkg.ok && f.pkg.objEntries && f.pkg.objEntries.length);
+    const dec = new TextDecoder('latin1'); let done = 0;
+    await pool(pk, 6, async (f) => {
+      try {
+        for (const e of f.pkg.objEntries) {
+          const text = dec.decode(await resourceData(f.file, e));
+          for (const w of want) if (w.re.test(text) && !found.get(w.n).includes(f.id)) found.get(w.n).push(f.id);
+        }
+      } catch { /* unreadable resource: skip this file */ }
+      done++; if (done % 40 === 0 || done === pk.length) onProgress({ done, total: pk.length });
+    });
+    return found;
+  }
+
   // ---------- demo / test fixtures ----------
+  // keys: [type, group, instHi, instLo, data?, compression?, uncompressedSize?]
   function makePackage(keys, { major = 2, minor = 1 } = {}) {
-    const n = keys.length, data = 96, dataLen = n * 4, idxPos = data + dataLen, idxSize = 4 + n * 32;
+    const blobs = keys.map((k) => k[4] || new Uint8Array(4));
+    const n = keys.length, data = 96, dataLen = blobs.reduce((s, b) => s + b.length, 0), idxPos = data + dataLen, idxSize = 4 + n * 32;
     const buf = new ArrayBuffer(idxPos + idxSize); const dv = new DataView(buf); const u8 = new Uint8Array(buf);
     u8.set([68, 66, 80, 70]); dv.setUint32(4, major, true); dv.setUint32(8, minor, true);
     dv.setUint32(36, n, true); dv.setUint32(44, idxSize, true); dv.setUint32(64, idxPos, true);
-    let p = idxPos; dv.setUint32(p, 0, true); p += 4;
-    keys.forEach(([t, g, hi, lo], i) => {
-      for (const v of [t, g, hi, lo, data + i * 4, 4 | 0x80000000, 4]) { dv.setUint32(p, v >>> 0, true); p += 4; }
-      dv.setUint16(p, 0, true); dv.setUint16(p + 2, 1, true); p += 4;
+    let p = idxPos, at = data; dv.setUint32(p, 0, true); p += 4;
+    keys.forEach((k, i) => {
+      const b = blobs[i]; u8.set(b, at);
+      for (const v of [k[0], k[1], k[2], k[3], at, b.length | 0x80000000, k[6] ?? b.length]) { dv.setUint32(p, v >>> 0, true); p += 4; }
+      dv.setUint16(p, k[5] || 0, true); dv.setUint16(p + 2, 1, true); p += 4; at += b.length;
     });
     return u8;
   }
@@ -592,7 +763,8 @@ const Core = (() => {
     ];
   }
 
-  return { scan, parsePackage, parseScript, normName, versionOf, typeName, demoEntries, makePackage, makeZip };
+  return { scan, parsePackage, parseScript, normName, versionOf, typeName, demoEntries, makePackage, makeZip,
+    parseLog, diagnose, findObjects, refpack };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -656,11 +828,12 @@ if (typeof module !== 'undefined') module.exports = Core;
   // ---------- rendering ----------
   const TABS = [
     ['overview', 'Overview'], ['exact', 'Exact duplicates'], ['versions', 'Multiple versions'], ['merged', 'Already in a merged file'],
-    ['outdated', 'Likely outdated'], ['conflicts', 'Conflicts'], ['problems', 'Folder & file problems'], ['updates', 'Update checklist'],
+    ['outdated', 'Likely outdated'], ['conflicts', 'Conflicts'], ['problems', 'Folder & file problems'], ['logs', 'Error logs'], ['updates', 'Update checklist'],
   ];
   const counts = () => ({
     exact: R.exactDupes.reduce((s, g) => s + g.ids.length - 1, 0), versions: R.versionGroups.length, merged: R.contained.length,
     outdated: R.outdated.length, conflicts: R.conflicts.length, problems: R.problems.length, updates: updateIds().length,
+    logs: LOG ? LOG.findings.filter((f) => f.level === 'high').length : 0,
   });
   // Mods worth checking for updates: anything outdated, plus anything selected for quarantine (except exact copies and merged duplicates).
   function updateIds() {
@@ -692,6 +865,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     document.querySelectorAll('[data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); });
     $('tabBody').innerHTML = BODY[tab]();
     document.querySelectorAll('#tabBody [data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); window.scrollTo({ top: $('tabs').offsetTop - 20 }); });
+    bindLogsTab();
     if (DESKTOP) bindDesktopTab();
     document.querySelectorAll('#tabBody [data-upd]').forEach((el) => el.onclick = () => openUpd(+el.dataset.upd));
     if ($('copyList')) $('copyList').onclick = () => copy($('copyList'), updateIds().map((id) => {
@@ -727,6 +901,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       const updBtn = c.updates ? `<p><button class="primary" data-tab="updates">Find updates for ${c.updates} mod${c.updates > 1 ? 's' : ''} →</button></p>` : '';
       if (c.conflicts) lines.push(`<li><b>${c.conflicts}</b> pair(s) of mods changing the same game data — only one of each pair will work.</li>`);
       if (c.problems) lines.push(`<li><b>${c.problems}</b> folder or broken-file problem(s).</li>`);
+      if (c.logs) lines.push(`<li>The game's error log points to <b>${c.logs}</b> likely cause(s) of errors. <button class="link" data-tab="logs">See Error logs →</button></li>`);
       return `<div class="panel">
         ${lines.length ? `<h3 style="margin-top:0">What we found</h3><ul>${lines.join('')}</ul>` : '<h3 style="margin-top:0">✓ No problems found</h3><p>Your Mods folder looks clean.</p>'}
         ${updBtn}
@@ -764,6 +939,7 @@ if (typeof module !== 'undefined') module.exports = Core;
           ${c.kind === 'internal' ? `Optional override inside the same mod (usually intentional) — ${c.n.toLocaleString()} resource(s): ${esc(c.types.join(', '))}` : c.kind === 'script' ? `Both include the same Python module(s): <code>${esc(c.types.join(', '))}</code>` : `${c.n.toLocaleString()} shared resource(s): ${esc(c.types.join(', '))}`}</h3>
           ${item(c.a)}${item(c.b)}</div>`).join('') + capNote(R.conflicts.length);
     },
+    logs() { return logsTabHtml(); },
     updates() {
       const ids = updateIds();
       const dt = DESKTOP ? desktopUpdatesHtml() : '';
@@ -901,6 +1077,123 @@ if (typeof module !== 'undefined') module.exports = Core;
     const tsv = rows.map((r) => r.map((v) => { v = String(v).replace(/[\t\r\n]+/g, ' '); return /^[=+\-@]/.test(v) ? "'" + v : v; }).join('\t')).join('\r\n');
     copy($('csv'), tsv);
   };
+  // ===================== Error logs tab (website + app) =====================
+  let LOGREPS = null, LOG = null, objMap = null, objBusy = '', logFiles = [], logPick = '';
+  const tFmt = (t) => t ? t.replace(/^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d).*$/, '$2/$3 $4') : '';
+
+  function analyzeLogs() {
+    if (!LOGREPS) return;
+    LOG = Core.diagnose(LOGREPS, R);
+    objMap = null;
+    const names = LOG.findings.filter((f) => f.kind === 'object').map((f) => f.object);
+    if (R && names.length) {
+      objBusy = 'Searching your mods for ' + names.length + ' object(s)…';
+      Core.findObjects(names, R, ({ done, total }) => { objBusy = `Searching your mods for the objects… ${done} / ${total} files`; const el = $('objBusy'); if (el) el.textContent = objBusy; })
+        .then((m) => { objMap = m; objBusy = ''; if (tab === 'logs' && R) render(); });
+    }
+    if (R) render();
+  }
+  function loadLogTexts(list) { // [{ name, text }]
+    LOGREPS = list.flatMap(({ name, text }) => Core.parseLog(text, name));
+    analyzeLogs();
+  }
+
+  function findingHtml(f, i) {
+    const n = f.count, when = f.first ? ` · ${tFmt(f.first)}${f.last && f.last !== f.first ? '–' + tFmt(f.last).slice(6) : ''}` : '';
+    const ver = LOG.summary.gameVersion ? ` (game version ${esc(LOG.summary.gameVersion)})` : '';
+    let title = '', body = '', files = f.fileIds || [];
+    if (f.kind === 'object') {
+      title = `Broken object: <code>${esc(f.object)}</code>`;
+      body = f.joint
+        ? `Its 3D model is missing a part the game expects (<code>${esc(f.joint)}</code>), so the game can't place it or work out how Sims use it. Sims around it freeze, reset and fail to route.`
+        : `The game can't read this object's settings, so its interactions keep failing.`;
+      if (f.firstInSession) body += ' <b>This was the first error when the game loaded.</b>';
+      if (objMap) {
+        files = objMap.get(f.object) || [];
+        body += files.length
+          ? ` Found in the file${files.length > 1 ? 's' : ''} below — quarantine ${files.length > 1 ? 'them' : 'it'} and test, or check the creator's page for an update.`
+          : ` <br>It isn't defined by any file in your Mods folder, so it's probably an EA object. A mod that changes it may be the problem — or delete that object from the lot and see if the errors stop.`;
+      } else if (!R) body += ' <br>Scan your Mods folder to find which file this object comes from.';
+      else body += ` <br><span id="objBusy">${esc(objBusy || 'Searching your mods for this object…')}</span>`;
+    } else if (f.kind === 'mod') {
+      title = `Script mod error: <code>${esc(f.mod)}</code>`;
+      body = `The error happened inside this mod's own code — usually because it's outdated${ver}. Update it or take it out.`;
+      if (!files.length) body += R ? ` <br>Couldn't match it to a .ts4script file in your Mods folder.` : ' <br>Scan your Mods folder to find its file.';
+    } else if (f.kind === 'missing-module') {
+      title = `A script mod can't find <code>${esc(f.module)}</code>`;
+      body = files.length
+        ? 'The file that should provide it is installed (below) but failed to load — it is probably outdated.'
+        : "That code isn't installed. A script mod needs another mod (often a \"core\" or library mod) that's missing or outdated — check its requirements.";
+    } else if (f.kind === 'wants') {
+      title = "Sims' wants and fears are erroring";
+      body = "A want or fear points at something that no longer exists — common after removing a mod that added wants, or after a game patch. Update mods that add wants, fears or aspirations.";
+    } else if (f.kind === 'routing') {
+      title = 'Sims can’t route and keep resetting';
+      body = f.linkedToObjects
+        ? 'These are side effects of the broken object(s) above. Fix those first — these usually disappear with them.'
+        : 'Usually caused by a broken object on the lot (often a bed, sofa or chair), or a mod that changes how Sims move.';
+    } else if (f.kind === 'mod-via') {
+      title = `<code>${esc(f.mod)}</code> shows up in the error trail`;
+      body = 'Its code was running when the error happened, but the error came from somewhere else, so it’s probably not the cause. Just make sure it’s up to date.';
+    } else {
+      title = `Other error: <code>${esc(f.category)}</code>`;
+      body = esc(f.reports[0].message.slice(0, 220));
+    }
+    const r0 = f.reports[0];
+    const trail = r0.frames.filter((x) => x.mod).map((x) => `${x.path}:${x.line} in ${x.fn}`).join('\n');
+    return `<div class="group"><h3><span class="pill p-${f.level}">${f.level === 'high' ? 'likely cause' : f.level === 'medium' ? 'related' : 'minor'}</span>
+        ${title} <span style="font-weight:400;color:var(--muted)">— ${n} error${n > 1 ? 's' : ''}${when}</span></h3>
+      <div style="padding:10px 14px;font-size:14px">${body}
+        <details style="margin-top:6px"><summary style="font-weight:400;color:var(--muted)">Show the error text</summary>
+        <pre style="white-space:pre-wrap;font-size:12px;background:var(--bg);padding:8px;border-radius:8px">${esc(r0.message)}${r0.errType ? '\n' + esc(r0.errType + ': ' + r0.errText) : ''}${trail ? '\n\nMod code involved:\n' + esc(trail) : ''}</pre></details></div>
+      ${files.map((id) => item(id, { pill: f.level === 'high' ? 'high' : null })).join('')}</div>`;
+  }
+
+  function logsTabHtml() {
+    const where = '<code>Documents\\Electronic Arts\\The Sims 4\\</code>';
+    let top = DESKTOP
+      ? (logFiles.length
+        ? `<div class="row-btns" style="justify-content:flex-start;margin:0 0 12px;align-items:center">
+             <label class="f" style="margin:0">Log file <select id="logSel" style="font:inherit;padding:6px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)">
+             ${logFiles.map((l) => `<option value="${esc(l.path)}" ${l.path === logPick ? 'selected' : ''}>${esc(l.name)} — ${fmtDate(l.mtime)} ${new Date(l.mtime).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</option>`).join('')}</select></label>
+             <button id="logReload">Check for new logs</button></div>`
+        : `<p class="explain">No error logs found in ${where} — that's good news. If the game misbehaves, play until it happens, quit, then click <button class="link" id="logReload">check again</button>.</p>`)
+      : `<p class="explain">The game writes errors to <code>lastException</code> files in ${where} Choose one or more to analyze. ${R ? '' : 'Scan your Mods folder first so the culprits can be matched to your files.'}</p>
+         <div class="row-btns" style="justify-content:flex-start;margin:0 0 12px"><label class="btn" for="logInput">Choose log file(s)…</label>
+         <input id="logInput" type="file" accept=".txt,.xml,.log" multiple class="hide"></div>`;
+    if (!LOG) return top;
+    const s = LOG.summary;
+    const head = `<div class="panel" style="padding:14px 16px"><b>${s.reports} error${s.reports === 1 ? '' : 's'}</b> logged ${s.first ? `from ${esc(tFmt(s.first))} to ${esc(tFmt(s.last))}` : ''}
+      ${s.gameVersion ? ` · game version ${esc(s.gameVersion)}` : ''} · save errors recorded: <b style="color:${s.saveErrors ? 'var(--high)' : 'inherit'}">${s.saveErrors}</b>
+      <div class="explain" style="margin:6px 0 0">Likely causes are listed first. Tick a file to add it to your quarantine selection. Fixing the top item often clears the rest — after a fix, play again and check for a new log.</div></div>`;
+    if (!LOG.findings.length) return top + head + none('No errors in this log.');
+    return top + head + LOG.findings.map(findingHtml).join('');
+  }
+
+  function bindLogsTab() {
+    const inp = $('logInput');
+    if (inp) inp.onchange = async () => {
+      const list = await Promise.all([...inp.files].map(async (f) => ({ name: f.name, text: await f.text() })));
+      if (list.length) loadLogTexts(list);
+    };
+    const sel = $('logSel'); if (sel) sel.onchange = () => readDesktopLog(sel.value);
+    const rl = $('logReload'); if (rl) rl.onclick = () => loadDesktopLogs(true);
+  }
+
+  async function readDesktopLog(path) {
+    const l = logFiles.find((x) => x.path === path); if (!l) return;
+    logPick = path;
+    const buf = await invoke('read_range', { path, start: 0, len: l.size });
+    loadLogTexts([{ name: l.name, text: new TextDecoder().decode(buf) }]);
+  }
+  async function loadDesktopLogs(force) {
+    if (!DESKTOP || !modsRoot) return;
+    try { logFiles = await invoke('list_logs', { modsRoot }); } catch { logFiles = []; }
+    if (logFiles.length && (force || !LOGREPS || !logFiles.some((l) => l.path === logPick))) await readDesktopLog(logFiles[0].path);
+    else if (LOGREPS) analyzeLogs(); // re-match culprits to the files from the new scan
+    else if (R) render();
+  }
+
   // ===================== desktop app (Tauri) — inactive on the website =====================
   let dirs = {}, modsRoot = null, watching = false, checkedOnce = false, qItemsCache = [];
   const pending = new Map(); // download path -> { d, t, ext, inner }
@@ -975,6 +1268,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     isDemo = false;
     await run(list.map((e) => ({ path: e.path, file: new DiskFile(e) })), keepTab);
     if (!checkedOnce && dirs.downloads) { checkedOnce = true; checkDownloads(true); }
+    loadDesktopLogs(false);
   }
 
   // ---------- quarantine ----------

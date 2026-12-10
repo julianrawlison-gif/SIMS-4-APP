@@ -20,6 +20,8 @@ Not affiliated with or endorsed by Electronic Arts or Maxis.
 | Conflicts | Two mods changing the same game data (tuning, interactions, assets) |
 | Folder & file problems | Script mods more than 1 folder deep, packages more than 5 deep, unextracted zips, corrupt or truncated files, Sims 3 content |
 
+| Error logs | Reads the game's `lastException` files, explains each error in plain English, ranks the likely causes, and points to the exact file: script mods by their code, and broken objects (beds, sofas and the like) by searching inside every package for the object named in the error |
+
 Everything runs on your own computer. Nothing is uploaded.
 
 ## Using the Windows app
@@ -30,6 +32,8 @@ Everything runs on your own computer. Nothing is uploaded.
 3. Review the tabs. Extra copies, older versions and broken files are pre-selected. Click **Quarantine selected files**. Files move to `Desktop\Sims4_Mod_Quarantine_<date>` with their subfolders. Nothing is deleted, and **Undo** puts them back.
 4. **Updates:** open the **Update checklist** tab and click **Find update** on a mod to search CurseForge, Patreon, Tumblr, Mod The Sims and The Sims Resource. Download the new version in your browser as usual. The app notices it in your Downloads folder and offers to **Install** it: it unzips it, puts it in the same folder as the old version, and moves the old version to quarantine.
 5. Close The Sims 4 before moving or installing mods.
+
+6. **Errors, save loops, Sims resetting?** Play until it happens, quit, reopen the app and scan. The **Error logs** tab reads the game's latest error log automatically. Fix the top item first, then play again and check for a new log.
 
 Your saved mod pages and the quarantine history stay on your computer.
 
@@ -67,7 +71,8 @@ ui-src/core.js         scan engine (package/script parsing, duplicate/conflict l
 ui-src/desktop.js      app-only features: disk access, quarantine, Downloads watcher, installer
 build_ui.py            combines the three into ui/index.html (app) and docs/index.html (website)
 src-tauri/src/lib.rs   Rust backend: list/read/hash files, move files, unzip and install updates, watch Downloads
-tests/                 engine test and a simulated backend for browser testing
+ui-src/logs-ui.js      Error logs tab
+tests/                 engine and log-reader tests, plus a simulated backend for browser testing
 ```
 
 ### Safety

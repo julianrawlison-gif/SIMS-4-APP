@@ -32,6 +32,7 @@
     recent_downloads: ({ dir }) => [...FS].filter(([a]) => a.startsWith(dir + '\\') && ['package', 'ts4script', 'zip', 'rar', '7z'].includes(ext(a)))
       .map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
     watch_downloads: () => null,
+    list_logs: () => [...FS].filter(([a]) => /\\lastException[^\\]*\.txt$/i.test(a)).map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
   };
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => { window.__calls.push([cmd, args]); const h = handlers[cmd]; if (!h) throw 'no ' + cmd; return h(args || {}); } },
