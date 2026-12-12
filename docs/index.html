@@ -693,6 +693,92 @@ const Core = (() => {
     return found;
   }
 
+  // ======================= Tray lots (Library) =======================
+  // A lot saved to the Library is a .trayitem (name, creator) plus a .blueprint (the lot itself).
+  // The .blueprint is [u32 version][u32 length] + Snappy-compressed data; inside, after a 12-byte header,
+  // a protobuf message lists every placed object, each with its object-definition ID (field 15).
+  function snappy(src) {
+    let p = 0, len = 0, mul = 1;
+    for (;;) { const c = src[p++]; len += (c & 0x7f) * mul; mul *= 128; if (c < 0x80) break; }
+    const out = new Uint8Array(len); let o = 0;
+    while (p < src.length && o < len) {
+      const tag = src[p++], t = tag & 3; let l, off;
+      if (t === 0) {
+        l = tag >> 2;
+        if (l >= 60) { const nb = l - 59; l = 0; for (let i = 0; i < nb; i++) l += src[p++] * 2 ** (8 * i); }
+        l += 1; out.set(src.subarray(p, p + l), o); o += l; p += l; continue;
+      }
+      if (t === 1) { l = ((tag >> 2) & 7) + 4; off = ((tag >> 5) << 8) | src[p++]; }
+      else if (t === 2) { l = (tag >> 2) + 1; off = src[p] | (src[p + 1] << 8); p += 2; }
+      else { l = (tag >> 2) + 1; off = (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0; p += 4; }
+      if (!off || off > o) throw new Error('bad lot data');
+      for (let i = 0; i < l; i++, o++) out[o] = out[o - off];
+    }
+    return out.subarray(0, o);
+  }
+  // Minimal protobuf reader: varints come back as BigInt (object IDs are 64-bit).
+  function pbFields(u8, start = 0, end = u8.length) {
+    const out = []; let p = start;
+    const vbig = () => { let r = 0n, s = 0n; for (;;) { const c = u8[p++]; r |= BigInt(c & 0x7f) << s; s += 7n; if (c < 0x80) return r; } };
+    while (p < end) {
+      const key = Number(vbig()), f = key >>> 3, w = key & 7;
+      if (w === 0) out.push([f, w, vbig()]);
+      else if (w === 1) { out.push([f, w, u8.subarray(p, p + 8)]); p += 8; }
+      else if (w === 5) { out.push([f, w, u8.subarray(p, p + 4)]); p += 4; }
+      else if (w === 2) { const n = Number(vbig()); out.push([f, w, u8.subarray(p, p + n)]); p += n; }
+      else throw new Error('bad field');
+      if (p > end) throw new Error('truncated');
+    }
+    return out;
+  }
+  const hex16 = (big) => big.toString(16).toUpperCase().padStart(16, '0');
+
+  /** Read a .trayitem: what it is called and who made it. */
+  function parseTrayItem(u8) {
+    try {
+      const f = pbFields(u8, 8, Math.min(u8.length, 8 + new DataView(u8.buffer, u8.byteOffset).getUint32(4, true)));
+      const str = (n) => { const x = f.find((e) => e[0] === n && e[1] === 2); return x ? new TextDecoder().decode(x[2]) : ''; };
+      const type = f.find((e) => e[0] === 2 && e[1] === 0);
+      return { name: str(4), creator: str(7), type: type ? Number(type[2]) : 0 };
+    } catch { return { name: '', creator: '', type: 0 }; }
+  }
+
+  /** Read a .blueprint: every placed object's definition ID (hex) with how many times it is used. */
+  function parseBlueprint(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    if (u8.length < 16 || dv.getUint32(4, true) !== u8.length - 8) throw new Error("This doesn't look like a lot (.blueprint) file");
+    const d = snappy(u8.subarray(8));
+    const dd = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    const n = dd.getUint32(8, true);
+    if (12 + n > d.length) throw new Error('Lot data is incomplete');
+    const defs = new Map(); let objects = 0;
+    for (const [f, w, v] of pbFields(d, 12, 12 + n)) {
+      if (f !== 2 || w !== 2) continue;
+      objects++;
+      const g = pbFields(v).find((e) => e[0] === 15 && e[1] === 0);
+      if (g) { const h = hex16(g[2]); defs.set(h, (defs.get(h) || 0) + 1); }
+    }
+    return { objects, defs }; // defs: hex instance -> count
+  }
+
+  /** Match a lot's objects to the package files that define them. */
+  function lotCC(lot, R) {
+    const DEF_TYPES = new Set(['C0DB5AE7', '319E4F1D']); // object definition, catalog object
+    const byInst = new Map();
+    if (R) for (const f of R.files) if (f.pkg && f.pkg.ok) for (const k of f.pkg.keys) {
+      if (!DEF_TYPES.has(k.slice(0, 8))) continue;
+      const inst = k.slice(18); let l = byInst.get(inst); if (!l) byInst.set(inst, l = new Set()); l.add(f.id);
+    }
+    const files = new Map(); const missing = []; let ea = 0;
+    for (const [inst, count] of lot.defs) {
+      const hit = byInst.get(inst);
+      if (hit) for (const id of hit) { const e = files.get(id) || { objects: 0, defs: 0 }; e.objects += count; e.defs++; files.set(id, e); }
+      else if (/^00000000/.test(inst)) ea++; // EA's own objects use small IDs
+      else missing.push({ inst, count });
+    }
+    return { files, missing, ea, ccDefs: lot.defs.size - ea };
+  }
+
   // ---------- demo / test fixtures ----------
   // keys: [type, group, instHi, instLo, data?, compression?, uncompressedSize?]
   function makePackage(keys, { major = 2, minor = 1 } = {}) {
@@ -765,7 +851,7 @@ const Core = (() => {
   }
 
   return { scan, parsePackage, parseScript, normName, versionOf, typeName, demoEntries, makePackage, makeZip,
-    parseLog, diagnose, findObjects, refpack };
+    parseLog, diagnose, findObjects, refpack, snappy, parseBlueprint, parseTrayItem, lotCC };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -819,6 +905,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       $('progBar').style.width = (total ? (done / total) * 100 : 0) + '%';
     });
     R.secs = ((performance.now() - t0) / 1000).toFixed(1);
+    relinkLot();
     sel = new Set(R.suggested);
     $('prog').classList.add('hide'); $('rescan').classList.remove('hide');
     if (!keepTab) tab = 'overview';
@@ -871,6 +958,7 @@ if (typeof module !== 'undefined') module.exports = Core;
     document.querySelectorAll('#tabBody [data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); window.scrollTo({ top: $('tabs').offsetTop - 20 }); });
     bindLogsTab();
     if (DESKTOP) bindFixTab();
+    bindLotPanel();
     if (DESKTOP) bindDesktopTab();
     document.querySelectorAll('#tabBody [data-upd]').forEach((el) => el.onclick = () => openUpd(+el.dataset.upd));
     if ($('copyList')) $('copyList').onclick = () => copy($('copyList'), updateIds().map((id) => {
@@ -1307,7 +1395,8 @@ if (typeof module !== 'undefined') module.exports = Core;
     const keyOf = (f) => inModFolder(f) ? 'folder:' + dirOf(f.rel) : dirOf(f.rel) + '|' + f.norm;
     const mods = R.files.filter((f) => f.kind === 'package' || f.kind === 'script');
     const scriptKeys = new Set(mods.filter((f) => f.kind === 'script').map(keyOf));
-    const pick = scope === 'scripts' ? mods.filter((f) => scriptKeys.has(keyOf(f)))
+    const pick = scope === 'lot' ? mods.filter((f) => LOTRES && LOTRES.cc.files.has(f.id))
+      : scope === 'scripts' ? mods.filter((f) => scriptKeys.has(keyOf(f)))
       : scope === 'cc' ? mods.filter((f) => f.kind === 'package' && f.cls === 'cc' && !scriptKeys.has(keyOf(f)))
       : mods;
     const groups = new Map();
@@ -1370,8 +1459,8 @@ if (typeof module !== 'undefined') module.exports = Core;
 
   // ---------- tab ----------
   function fixTabHtml() {
-    if (!DESKTOP) return `<div class="panel"><h3 style="margin-top:0">Troubleshooting tools are in the Windows app</h3>
-      <p>Live error alerts while you play, a one-click script mods off/on switch, and a guided 50/50 test need to move files on your PC, which a web page can't do. Get the Windows app to use them.</p></div>`;
+    if (!DESKTOP) return lotPanelHtml() + `<div class="panel"><h3 style="margin-top:0">More troubleshooting tools are in the Windows app</h3>
+      <p style="margin:0">Live error alerts while you play, a one-click script mods off/on switch, and a guided 50/50 test need to move files on your PC, which a web page can't do. Get the Windows app to use them.</p></div>`;
     if (!modsRoot) return none('Scan your Mods folder first.');
     if (fixBusy) return `<div class="panel"><b>${esc(fixBusy)}</b> Please wait — don't open the game yet.</div>`;
     const st = bstate(), so = load(SKEY, null), last = load('sims4modscanner.lastculprit', null);
@@ -1383,6 +1472,7 @@ if (typeof module !== 'undefined') module.exports = Core;
       h += `<div class="group pending"><h3>50/50 test result: found it</h3><div style="padding:10px 14px;font-size:14px">The problem comes from ${ids.length > 1 ? 'these files' : 'this file'}. Everything else is back in place. ${ids.length ? 'It\'s selected — click <b>Quarantine selected files</b>, then confirm the game works. Check the creator\'s page for an update with <b>Find update</b>.' : 'It has already been moved out of your Mods folder.'}
         <div class="row-btns" style="justify-content:flex-start"><button id="clearResult">Hide this result</button></div></div>${ids.map((id) => item(id, { pill: 'high' })).join('')}</div>`;
     }
+    h += lotPanelHtml();
     h += `<div class="panel"><h3 style="margin-top:0">Script mods switch</h3>${st && !so ? '<p style="margin:0">Not available while a 50/50 test is running — finish or stop the test first.</p>' : so
       ? `<p><b>Script mods are OFF</b> — ${so.count} file(s) are waiting in <code>Mods_Disabled_by_Scanner</code> next to your Mods folder. Test the game <b>without saving</b>, then turn them back on.</p><button class="primary" id="scriptsOn">Turn script mods back on</button>`
       : `<p>Temporarily take out all ${scripts} script mod(s) (.ts4script) in one click — the fastest way to tell whether a script mod causes a crash, endless loading screen or broken saves. Close The Sims 4 first.</p><button class="primary" id="scriptsOff" ${scripts && !st ? '' : 'disabled'}>Turn script mods off</button>`}</div>`;
@@ -1421,6 +1511,105 @@ if (typeof module !== 'undefined') module.exports = Core;
     on('clearResult', () => { store('sims4modscanner.lastculprit', null); render(); });
     document.querySelectorAll('#tabBody [data-bscope]').forEach((b) => b.onclick = () => bisectStart(b.dataset.bscope));
   }
+
+  // ===================== Lot CC finder (Troubleshoot tab) =====================
+  let LOTS = null, lotKey = '', LOTRES = null, lotBusy = '';
+  const lotFlags = (id) => {
+    const f = R.files[id], out = [];
+    if (LOG && objMap) for (const [name, ids] of objMap) if (ids.includes(id)) out.push(`named in your error log (${name})`);
+    if (R.dupOf.has(id)) out.push('exact duplicate');
+    if (R.olderVersion.has(id)) out.push('older copy of another file');
+    if (R.containedIds.has(id)) out.push('already inside a merged file');
+    if (R.conflicts.some((c) => (c.a === id || c.b === id) && c.level !== 'low')) out.push('overrides the same data as another mod');
+    const o = R.outdated.find((x) => x.id === id); if (o && o.level !== 'low') out.push('likely outdated');
+    return out;
+  };
+  async function readBytes(path, size) { return new Uint8Array(await invoke('read_range', { path, start: 0, len: size })); }
+  async function loadTrayLots() {
+    if (!DESKTOP || !modsRoot) return;
+    lotBusy = 'Reading your Library…'; render();
+    try {
+      const files = await invoke('list_tray', { modsRoot });
+      const groups = new Map(); // files of one Library item share the name after the first 10 characters
+      for (const f of files) { const k = f.name.slice(10).replace(/\.(trayitem|blueprint)$/i, ''); const g = groups.get(k) || {}; g[f.name.toLowerCase().endsWith('.blueprint') ? 'bp' : 'ti'] = f; groups.set(k, g); }
+      const out = [];
+      for (const [k, g] of groups) {
+        if (!g.bp || !g.ti) continue;
+        const meta = Core.parseTrayItem(await readBytes(g.ti.path, g.ti.size));
+        out.push({ key: k, name: meta.name || '(unnamed)', creator: meta.creator, kind: meta.type === 3 ? 'room' : 'lot', bp: g.bp, mtime: g.bp.mtime });
+      }
+      LOTS = out.sort((a, b) => b.mtime - a.mtime);
+    } catch (err) { toast('Couldn\'t read your Library: ' + err, true); LOTS = []; }
+    lotBusy = ''; render();
+  }
+  function analyzeLot(meta, bytes) {
+    try {
+      const lot = Core.parseBlueprint(bytes);
+      LOTRES = { meta, lot, cc: Core.lotCC(lot, R) };
+    } catch (err) { LOTRES = null; toast(String(err.message || err), true); }
+    render();
+  }
+  async function analyzeDesktopLot(key) {
+    const l = (LOTS || []).find((x) => x.key === key); if (!l) return;
+    lotKey = key; lotBusy = `Reading ${l.name}…`; render();
+    try { analyzeLot(l, await readBytes(l.bp.path, l.bp.size)); } finally { lotBusy = ''; render(); }
+  }
+  function lotPanelHtml() {
+    let h = `<div class="panel"><h3 style="margin-top:0">Lot CC finder</h3>
+      <p style="margin-top:0">Pick a lot or room from your Library to see exactly which of your CC files it uses, which items are flagged as problems, and to run the 50/50 test on just that lot's CC — far fewer rounds than testing all your CC.</p>`;
+    if (DESKTOP) {
+      if (!modsRoot) return h + '<p class="explain">Scan your Mods folder first.</p></div>';
+      if (lotBusy) return h + `<p><b>${esc(lotBusy)}</b></p></div>`;
+      if (!LOTS) h += `<button class="primary" id="lotLoad">Show my Library lots</button>`;
+      else if (!LOTS.length) h += `<p class="explain">No lots or rooms found in your Tray folder. Save the lot to your Library first (in Build mode, click the "save to Library" icon), then check again.</p><button id="lotLoad">Check again</button>`;
+      else h += `<div class="row-btns" style="justify-content:flex-start;align-items:center;margin:0">
+          <select id="lotSel" style="font:inherit;padding:7px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);max-width:100%">
+          <option value="">Choose a lot (${LOTS.length})…</option>${LOTS.map((l) => `<option value="${esc(l.key)}" ${l.key === lotKey ? 'selected' : ''}>${esc(l.name)}${l.creator ? ' — ' + esc(l.creator) : ''} (${l.kind}, ${fmtDate(l.mtime)})</option>`).join('')}</select>
+          <button id="lotLoad">Refresh list</button></div>`;
+    } else {
+      h += `<p class="explain">Choose the lot's <code>.blueprint</code> file (and its <code>.trayitem</code> for the name) from <code>Documents\\Electronic Arts\\The Sims 4\\Tray</code>. ${R ? '' : 'Scan your Mods folder first so the lot can be matched to your files.'}</p>
+        <label class="btn" for="lotInput">Choose lot files…</label><input id="lotInput" type="file" accept=".blueprint,.trayitem" multiple class="hide">`;
+    }
+    if (LOTRES) {
+      const { meta, lot, cc } = LOTRES, ids = [...cc.files.keys()];
+      const flagged = ids.map((id) => [id, lotFlags(id)]).filter(([, f]) => f.length);
+      const missingObjs = cc.missing.reduce((s, m) => s + m.count, 0);
+      const units = DESKTOP && ids.length ? buildUnits('lot').length : 0;
+      h += `<div style="margin-top:14px"><b>${esc(meta.name || 'This lot')}</b>${meta.creator ? ' by ' + esc(meta.creator) : ''} — ${lot.objects.toLocaleString()} objects placed,
+          ${cc.ccDefs.toLocaleString()} different custom items, ${cc.ea} game items.</div>
+        <ul style="margin:8px 0">
+          <li><b>${ids.length}</b> of your CC file${ids.length === 1 ? '' : 's'} ${ids.length === 1 ? 'is' : 'are'} used on this lot.</li>
+          ${cc.missing.length ? `<li><b>${cc.missing.length}</b> custom item${cc.missing.length === 1 ? '' : 's'} (${missingObjs} placed) ${cc.missing.length === 1 ? "isn't" : "aren't"} in your Mods folder — missing CC. The game just leaves those out; missing CC doesn't cause endless loading screens.</li>` : '<li>No missing CC — you have every custom item this lot uses.</li>'}
+          ${flagged.length ? `<li><b>${flagged.length}</b> of the lot's files ${flagged.length === 1 ? 'is' : 'are'} already flagged as problems — check ${flagged.length === 1 ? 'it' : 'these'} first (below).</li>` : ''}
+        </ul>`;
+      if (DESKTOP && units >= 2) {
+        const st = bstate();
+        h += `<button class="primary" id="lotTest" ${st || load(SKEY, null) ? 'disabled' : ''}>Run the 50/50 test on just this lot's CC (${ids.length} files, ~${Math.ceil(Math.log2(units))} rounds)</button>
+          <p class="explain" style="margin:6px 0 0">Test in a copy of your save, and don't save during rounds. Each round, load this lot and answer whether it's still stuck.</p>`;
+      }
+      h += `</div></div>`;
+      if (flagged.length) h += `<div class="group pending"><h3>Flagged files used on this lot — check these first</h3>${flagged.map(([id, f]) => item(id, { pill: 'high', note: esc(f.join(' · ')) + ` · used by ${cc.files.get(id).objects} object(s) on the lot` })).join('')}</div>`;
+      if (ids.length) h += `<div class="group"><details><summary style="padding:10px 14px;cursor:pointer;font-weight:600">All ${ids.length} CC files this lot uses</summary>
+        ${ids.sort((a, b) => cc.files.get(b).objects - cc.files.get(a).objects).slice(0, CAP).map((id) => item(id, { note: `${cc.files.get(id).objects} object(s) on the lot` })).join('')}</details></div>`;
+      return h;
+    }
+    return h + '</div>';
+  }
+  function bindLotPanel() {
+    const on = (id, ev, fn) => { const el = $(id); if (el) el[ev] = fn; };
+    on('lotLoad', 'onclick', loadTrayLots);
+    on('lotSel', 'onchange', (e) => e.target.value && analyzeDesktopLot(e.target.value));
+    on('lotTest', 'onclick', () => bisectStart('lot'));
+    on('lotInput', 'onchange', async (e) => {
+      const fs = [...e.target.files], bp = fs.find((f) => /\.blueprint$/i.test(f.name)), ti = fs.find((f) => /\.trayitem$/i.test(f.name));
+      if (!bp) return toastWeb('Choose the lot\'s .blueprint file (you can pick its .trayitem too).');
+      const meta = ti ? Core.parseTrayItem(new Uint8Array(await ti.arrayBuffer())) : { name: bp.name, creator: '' };
+      analyzeLot(meta, new Uint8Array(await bp.arrayBuffer()));
+    });
+  }
+  function toastWeb(msg) { if (DESKTOP) toast(msg, true); else alertBanner(msg); }
+  function alertBanner(msg) { $('banners').insertAdjacentHTML('afterbegin', `<div class="banner">${esc(msg)}</div>`); }
+  function relinkLot() { if (LOTRES) LOTRES.cc = Core.lotCC(LOTRES.lot, R); } // file numbers change with each scan
 
   // ===================== desktop app (Tauri) — inactive on the website =====================
   let dirs = {}, modsRoot = null, watching = false, checkedOnce = false, qItemsCache = [];

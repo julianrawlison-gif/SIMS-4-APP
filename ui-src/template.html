@@ -259,6 +259,7 @@
       $('progBar').style.width = (total ? (done / total) * 100 : 0) + '%';
     });
     R.secs = ((performance.now() - t0) / 1000).toFixed(1);
+    relinkLot();
     sel = new Set(R.suggested);
     $('prog').classList.add('hide'); $('rescan').classList.remove('hide');
     if (!keepTab) tab = 'overview';
@@ -311,6 +312,7 @@
     document.querySelectorAll('#tabBody [data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); window.scrollTo({ top: $('tabs').offsetTop - 20 }); });
     bindLogsTab();
     if (DESKTOP) bindFixTab();
+    bindLotPanel();
     if (DESKTOP) bindDesktopTab();
     document.querySelectorAll('#tabBody [data-upd]').forEach((el) => el.onclick = () => openUpd(+el.dataset.upd));
     if ($('copyList')) $('copyList').onclick = () => copy($('copyList'), updateIds().map((id) => {
@@ -525,6 +527,7 @@
   };
   /*LOGS*/
   /*FIX*/
+  /*LOT*/
   /*DESKTOP*/
 })();
 </script>

@@ -1,6 +1,6 @@
 [package]
 name = "sims4-mod-scanner"
-version = "0.3.2"
+version = "0.4.0"
 description = "Finds duplicate, outdated, broken and clashing Sims 4 mods, and installs updates"
 edition = "2021"
 

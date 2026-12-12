@@ -33,6 +33,7 @@
       .map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
     watch_downloads: () => null,
     watch_logs: () => null,
+    list_tray: ({ modsRoot }) => { const T = modsRoot.replace(/\\Mods$/, '') + '\\Tray\\'; return [...FS].filter(([a]) => a.startsWith(T)).map(([a, f]) => ({ path: a, name: a.slice(T.length), size: f.blob.size, mtime: f.mtime })); },
     holding_dir: ({ modsRoot, part }) => modsRoot.replace(/\\Mods$/, '') + '\\Mods_Disabled_by_Scanner\\' + part,
     clear_cache: ({ modsRoot }) => { const k = modsRoot.replace(/\\Mods$/, '') + '\\localthumbcache.package'; return FS.delete(k); },
     list_logs: () => [...FS].filter(([a]) => /\\last(UI)?Exception[^\\]*\.txt$/i.test(a)).map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),

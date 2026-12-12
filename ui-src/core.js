@@ -483,6 +483,92 @@ const Core = (() => {
     return found;
   }
 
+  // ======================= Tray lots (Library) =======================
+  // A lot saved to the Library is a .trayitem (name, creator) plus a .blueprint (the lot itself).
+  // The .blueprint is [u32 version][u32 length] + Snappy-compressed data; inside, after a 12-byte header,
+  // a protobuf message lists every placed object, each with its object-definition ID (field 15).
+  function snappy(src) {
+    let p = 0, len = 0, mul = 1;
+    for (;;) { const c = src[p++]; len += (c & 0x7f) * mul; mul *= 128; if (c < 0x80) break; }
+    const out = new Uint8Array(len); let o = 0;
+    while (p < src.length && o < len) {
+      const tag = src[p++], t = tag & 3; let l, off;
+      if (t === 0) {
+        l = tag >> 2;
+        if (l >= 60) { const nb = l - 59; l = 0; for (let i = 0; i < nb; i++) l += src[p++] * 2 ** (8 * i); }
+        l += 1; out.set(src.subarray(p, p + l), o); o += l; p += l; continue;
+      }
+      if (t === 1) { l = ((tag >> 2) & 7) + 4; off = ((tag >> 5) << 8) | src[p++]; }
+      else if (t === 2) { l = (tag >> 2) + 1; off = src[p] | (src[p + 1] << 8); p += 2; }
+      else { l = (tag >> 2) + 1; off = (src[p] | (src[p + 1] << 8) | (src[p + 2] << 16) | (src[p + 3] << 24)) >>> 0; p += 4; }
+      if (!off || off > o) throw new Error('bad lot data');
+      for (let i = 0; i < l; i++, o++) out[o] = out[o - off];
+    }
+    return out.subarray(0, o);
+  }
+  // Minimal protobuf reader: varints come back as BigInt (object IDs are 64-bit).
+  function pbFields(u8, start = 0, end = u8.length) {
+    const out = []; let p = start;
+    const vbig = () => { let r = 0n, s = 0n; for (;;) { const c = u8[p++]; r |= BigInt(c & 0x7f) << s; s += 7n; if (c < 0x80) return r; } };
+    while (p < end) {
+      const key = Number(vbig()), f = key >>> 3, w = key & 7;
+      if (w === 0) out.push([f, w, vbig()]);
+      else if (w === 1) { out.push([f, w, u8.subarray(p, p + 8)]); p += 8; }
+      else if (w === 5) { out.push([f, w, u8.subarray(p, p + 4)]); p += 4; }
+      else if (w === 2) { const n = Number(vbig()); out.push([f, w, u8.subarray(p, p + n)]); p += n; }
+      else throw new Error('bad field');
+      if (p > end) throw new Error('truncated');
+    }
+    return out;
+  }
+  const hex16 = (big) => big.toString(16).toUpperCase().padStart(16, '0');
+
+  /** Read a .trayitem: what it is called and who made it. */
+  function parseTrayItem(u8) {
+    try {
+      const f = pbFields(u8, 8, Math.min(u8.length, 8 + new DataView(u8.buffer, u8.byteOffset).getUint32(4, true)));
+      const str = (n) => { const x = f.find((e) => e[0] === n && e[1] === 2); return x ? new TextDecoder().decode(x[2]) : ''; };
+      const type = f.find((e) => e[0] === 2 && e[1] === 0);
+      return { name: str(4), creator: str(7), type: type ? Number(type[2]) : 0 };
+    } catch { return { name: '', creator: '', type: 0 }; }
+  }
+
+  /** Read a .blueprint: every placed object's definition ID (hex) with how many times it is used. */
+  function parseBlueprint(u8) {
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    if (u8.length < 16 || dv.getUint32(4, true) !== u8.length - 8) throw new Error("This doesn't look like a lot (.blueprint) file");
+    const d = snappy(u8.subarray(8));
+    const dd = new DataView(d.buffer, d.byteOffset, d.byteLength);
+    const n = dd.getUint32(8, true);
+    if (12 + n > d.length) throw new Error('Lot data is incomplete');
+    const defs = new Map(); let objects = 0;
+    for (const [f, w, v] of pbFields(d, 12, 12 + n)) {
+      if (f !== 2 || w !== 2) continue;
+      objects++;
+      const g = pbFields(v).find((e) => e[0] === 15 && e[1] === 0);
+      if (g) { const h = hex16(g[2]); defs.set(h, (defs.get(h) || 0) + 1); }
+    }
+    return { objects, defs }; // defs: hex instance -> count
+  }
+
+  /** Match a lot's objects to the package files that define them. */
+  function lotCC(lot, R) {
+    const DEF_TYPES = new Set(['C0DB5AE7', '319E4F1D']); // object definition, catalog object
+    const byInst = new Map();
+    if (R) for (const f of R.files) if (f.pkg && f.pkg.ok) for (const k of f.pkg.keys) {
+      if (!DEF_TYPES.has(k.slice(0, 8))) continue;
+      const inst = k.slice(18); let l = byInst.get(inst); if (!l) byInst.set(inst, l = new Set()); l.add(f.id);
+    }
+    const files = new Map(); const missing = []; let ea = 0;
+    for (const [inst, count] of lot.defs) {
+      const hit = byInst.get(inst);
+      if (hit) for (const id of hit) { const e = files.get(id) || { objects: 0, defs: 0 }; e.objects += count; e.defs++; files.set(id, e); }
+      else if (/^00000000/.test(inst)) ea++; // EA's own objects use small IDs
+      else missing.push({ inst, count });
+    }
+    return { files, missing, ea, ccDefs: lot.defs.size - ea };
+  }
+
   // ---------- demo / test fixtures ----------
   // keys: [type, group, instHi, instLo, data?, compression?, uncompressedSize?]
   function makePackage(keys, { major = 2, minor = 1 } = {}) {
@@ -555,6 +641,6 @@ const Core = (() => {
   }
 
   return { scan, parsePackage, parseScript, normName, versionOf, typeName, demoEntries, makePackage, makeZip,
-    parseLog, diagnose, findObjects, refpack };
+    parseLog, diagnose, findObjects, refpack, snappy, parseBlueprint, parseTrayItem, lotCC };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

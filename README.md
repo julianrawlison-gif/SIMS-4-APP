@@ -40,6 +40,8 @@ Everything runs on your own computer. Nothing is uploaded.
    - **Script mods switch.** Turns every `.ts4script` off in one click by moving them to `Mods_Disabled_by_Scanner` next to your Mods folder, and puts them back with one click.
    - **Guided 50/50 test.** Finds the one mod behind a problem: each round the app switches off half the suspects and clears the game cache, you test the game and click *It's still broken* or *It works now*. It keeps a mod's `.package` and `.ts4script` together, survives closing the app, puts everything back when it's done or stopped, and selects the culprit for quarantine. Close the game before each answer.
 
+8. **Lot CC finder** (Troubleshoot tab): pick a lot or room from your Library. The app reads its blueprint, lists exactly which of your CC files it uses, shows missing CC, flags lot files that are duplicates, outdated, conflicting or named in your error log, and can run the 50/50 test on just that lot's CC (much faster than testing all of it). The website version takes the lot's `.blueprint` file.
+
 Your saved mod pages and the quarantine history stay on your computer.
 
 ## Building it yourself
@@ -78,6 +80,7 @@ build_ui.py            combines the three into ui/index.html (app) and docs/inde
 src-tauri/src/lib.rs   Rust backend: list/read/hash files, move files, unzip and install updates, watch Downloads
 ui-src/logs-ui.js      Error logs tab
 ui-src/troubleshoot.js Troubleshoot tab: live alerts, script mods switch, guided 50/50 test
+ui-src/lot-ui.js       Lot CC finder
 tests/                 engine and log-reader tests, plus a simulated backend for browser testing
 ```
 

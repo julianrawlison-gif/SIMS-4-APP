@@ -94,7 +94,8 @@
     const keyOf = (f) => inModFolder(f) ? 'folder:' + dirOf(f.rel) : dirOf(f.rel) + '|' + f.norm;
     const mods = R.files.filter((f) => f.kind === 'package' || f.kind === 'script');
     const scriptKeys = new Set(mods.filter((f) => f.kind === 'script').map(keyOf));
-    const pick = scope === 'scripts' ? mods.filter((f) => scriptKeys.has(keyOf(f)))
+    const pick = scope === 'lot' ? mods.filter((f) => LOTRES && LOTRES.cc.files.has(f.id))
+      : scope === 'scripts' ? mods.filter((f) => scriptKeys.has(keyOf(f)))
       : scope === 'cc' ? mods.filter((f) => f.kind === 'package' && f.cls === 'cc' && !scriptKeys.has(keyOf(f)))
       : mods;
     const groups = new Map();
@@ -157,8 +158,8 @@
 
   // ---------- tab ----------
   function fixTabHtml() {
-    if (!DESKTOP) return `<div class="panel"><h3 style="margin-top:0">Troubleshooting tools are in the Windows app</h3>
-      <p>Live error alerts while you play, a one-click script mods off/on switch, and a guided 50/50 test need to move files on your PC, which a web page can't do. Get the Windows app to use them.</p></div>`;
+    if (!DESKTOP) return lotPanelHtml() + `<div class="panel"><h3 style="margin-top:0">More troubleshooting tools are in the Windows app</h3>
+      <p style="margin:0">Live error alerts while you play, a one-click script mods off/on switch, and a guided 50/50 test need to move files on your PC, which a web page can't do. Get the Windows app to use them.</p></div>`;
     if (!modsRoot) return none('Scan your Mods folder first.');
     if (fixBusy) return `<div class="panel"><b>${esc(fixBusy)}</b> Please wait — don't open the game yet.</div>`;
     const st = bstate(), so = load(SKEY, null), last = load('sims4modscanner.lastculprit', null);
@@ -170,6 +171,7 @@
       h += `<div class="group pending"><h3>50/50 test result: found it</h3><div style="padding:10px 14px;font-size:14px">The problem comes from ${ids.length > 1 ? 'these files' : 'this file'}. Everything else is back in place. ${ids.length ? 'It\'s selected — click <b>Quarantine selected files</b>, then confirm the game works. Check the creator\'s page for an update with <b>Find update</b>.' : 'It has already been moved out of your Mods folder.'}
         <div class="row-btns" style="justify-content:flex-start"><button id="clearResult">Hide this result</button></div></div>${ids.map((id) => item(id, { pill: 'high' })).join('')}</div>`;
     }
+    h += lotPanelHtml();
     h += `<div class="panel"><h3 style="margin-top:0">Script mods switch</h3>${st && !so ? '<p style="margin:0">Not available while a 50/50 test is running — finish or stop the test first.</p>' : so
       ? `<p><b>Script mods are OFF</b> — ${so.count} file(s) are waiting in <code>Mods_Disabled_by_Scanner</code> next to your Mods folder. Test the game <b>without saving</b>, then turn them back on.</p><button class="primary" id="scriptsOn">Turn script mods back on</button>`
       : `<p>Temporarily take out all ${scripts} script mod(s) (.ts4script) in one click — the fastest way to tell whether a script mod causes a crash, endless loading screen or broken saves. Close The Sims 4 first.</p><button class="primary" id="scriptsOff" ${scripts && !st ? '' : 'disabled'}>Turn script mods off</button>`}</div>`;

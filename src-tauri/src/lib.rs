@@ -399,6 +399,25 @@ fn watch_logs(app: AppHandle, mods_root: String) -> Result<(), String> {
     start_watch(&app, &dir, is_log_name, "log-updated")
 }
 
+/// Lots, rooms and households saved to the Library: .trayitem and .blueprint files in the Tray folder next to Mods.
+#[tauri::command]
+fn list_tray(mods_root: String) -> Vec<Download> {
+    let Some(dir) = Path::new(&mods_root).parent().map(|p| p.join("Tray")) else { return Vec::new() };
+    fs::read_dir(&dir)
+        .map(|rd| rd.filter_map(Result::ok).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            let p = e.path();
+            if !matches!(ext_of(&p).as_str(), "trayitem" | "blueprint") {
+                return None;
+            }
+            let m = e.metadata().ok()?;
+            Some(Download { path: p.to_string_lossy().to_string(), name: e.file_name().to_string_lossy().to_string(), size: m.len(), mtime: mtime_ms(&m) })
+        })
+        .collect()
+}
+
 /// Holding folder for mods switched off by the app: next to Mods, so the game never loads it.
 #[tauri::command]
 fn holding_dir(mods_root: String, part: String) -> Result<String, String> {
@@ -438,6 +457,7 @@ pub fn run() {
             install_update,
             recent_downloads,
             list_logs,
+            list_tray,
             clear_cache,
             watch_downloads,
             watch_logs
