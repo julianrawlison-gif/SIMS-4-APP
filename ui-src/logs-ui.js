@@ -14,8 +14,19 @@
     }
     if (R) render();
   }
-  function loadLogTexts(list) { // [{ name, text }]
-    LOGREPS = list.flatMap(({ name, text }) => Core.parseLog(text, name));
+  const pad = (n) => String(n).padStart(2, '0');
+  const asLocal = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  /** Some logs are stamped in UTC. If the newest entry is hours away from the file's own save time, shift to local time. */
+  function alignTimes(reps, mtime) {
+    const ts = reps.map((r) => Date.parse((r.time || '').replace(' ', 'T'))).filter((x) => !isNaN(x));
+    if (!mtime || !ts.length) return;
+    const delta = mtime - Math.max(...ts), q = 15 * 60e3;
+    if (Math.abs(delta) < 45 * 60e3 || Math.abs(delta) > 15 * 3600e3) return;
+    const shift = Math.round(delta / q) * q;
+    for (const r of reps) { const t = Date.parse((r.time || '').replace(' ', 'T')); if (!isNaN(t)) r.time = asLocal(new Date(t + shift)); }
+  }
+  function loadLogTexts(list) { // [{ name, text, mtime }]
+    LOGREPS = list.flatMap(({ name, text, mtime }) => { const reps = Core.parseLog(text, name); alignTimes(reps, mtime); return reps; });
     analyzeLogs();
   }
 
@@ -94,7 +105,7 @@
   function bindLogsTab() {
     const inp = $('logInput');
     if (inp) inp.onchange = async () => {
-      const list = await Promise.all([...inp.files].map(async (f) => ({ name: f.name, text: await f.text() })));
+      const list = await Promise.all([...inp.files].map(async (f) => ({ name: f.name, text: await f.text(), mtime: f.lastModified })));
       if (list.length) loadLogTexts(list);
     };
     const sel = $('logSel'); if (sel) sel.onchange = () => readDesktopLog(sel.value);
@@ -105,7 +116,7 @@
     const l = logFiles.find((x) => x.path === path); if (!l) return;
     logPick = path;
     const buf = await invoke('read_range', { path, start: 0, len: l.size });
-    loadLogTexts([{ name: l.name, text: new TextDecoder().decode(buf) }]);
+    loadLogTexts([{ name: l.name, text: new TextDecoder().decode(buf), mtime: l.mtime }]);
   }
   async function loadDesktopLogs(force) {
     if (!DESKTOP || !modsRoot) return;

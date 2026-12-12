@@ -82,11 +82,23 @@
   }
 
   // ---------- guided 50/50 test ----------
+  // A "unit" is switched off and on as one piece, so a mod is never split in half.
+  // - Every file in a folder that holds a script mod belongs to that mod (its .package data, extra scripts).
+  // - Elsewhere, files with the same name in the same folder go together (mod.package + mod.ts4script).
+  // - "CC only" means looks and objects (hair, clothes, furniture, builds): no gameplay/tuning packages,
+  //   nothing that belongs to a script mod.
   function buildUnits(scope) {
-    const pick = R.files.filter((f) => (scope === 'cc' ? f.kind === 'package' : scope === 'scripts' ? f.kind === 'script' : f.kind === 'package' || f.kind === 'script'));
-    const groups = new Map(); // keep a mod's .package and .ts4script together
-    for (const f of pick) { const k = dirOf(f.rel) + '|' + f.norm; (groups.get(k) || groups.set(k, []).get(k)).push(f.rel); }
-    if (scope === 'scripts') for (const f of R.files) if (f.kind === 'package') { const g = groups.get(dirOf(f.rel) + '|' + f.norm); if (g) g.push(f.rel); }
+    const atRoot = (f) => !f.rel.includes('/');
+    const scriptDirs = new Set(R.files.filter((f) => f.kind === 'script' && !atRoot(f)).map((f) => dirOf(f.rel)));
+    const inModFolder = (f) => !atRoot(f) && scriptDirs.has(dirOf(f.rel));
+    const keyOf = (f) => inModFolder(f) ? 'folder:' + dirOf(f.rel) : dirOf(f.rel) + '|' + f.norm;
+    const mods = R.files.filter((f) => f.kind === 'package' || f.kind === 'script');
+    const scriptKeys = new Set(mods.filter((f) => f.kind === 'script').map(keyOf));
+    const pick = scope === 'scripts' ? mods.filter((f) => scriptKeys.has(keyOf(f)))
+      : scope === 'cc' ? mods.filter((f) => f.kind === 'package' && f.cls === 'cc' && !scriptKeys.has(keyOf(f)))
+      : mods;
+    const groups = new Map();
+    for (const f of pick) { const k = keyOf(f); (groups.get(k) || groups.set(k, []).get(k)).push(f.rel); }
     return [...groups.values()];
   }
   async function applyDisabled(st, target) { // make exactly `target` (unit indexes) disabled
@@ -159,7 +171,7 @@
         <div class="row-btns" style="justify-content:flex-start"><button id="clearResult">Hide this result</button></div></div>${ids.map((id) => item(id, { pill: 'high' })).join('')}</div>`;
     }
     h += `<div class="panel"><h3 style="margin-top:0">Script mods switch</h3>${st && !so ? '<p style="margin:0">Not available while a 50/50 test is running — finish or stop the test first.</p>' : so
-      ? `<p><b>Script mods are OFF</b> — ${so.count} file(s) are waiting in <code>Mods_Disabled_by_Scanner</code> next to your Mods folder. Test the game, then turn them back on.</p><button class="primary" id="scriptsOn">Turn script mods back on</button>`
+      ? `<p><b>Script mods are OFF</b> — ${so.count} file(s) are waiting in <code>Mods_Disabled_by_Scanner</code> next to your Mods folder. Test the game <b>without saving</b>, then turn them back on.</p><button class="primary" id="scriptsOn">Turn script mods back on</button>`
       : `<p>Temporarily take out all ${scripts} script mod(s) (.ts4script) in one click — the fastest way to tell whether a script mod causes a crash, endless loading screen or broken saves. Close The Sims 4 first.</p><button class="primary" id="scriptsOff" ${scripts && !st ? '' : 'disabled'}>Turn script mods off</button>`}</div>`;
     if (st) {
       const D = new Set(st.disabled), offN = st.disabled.reduce((s, u) => s + st.units[u].length, 0);
@@ -167,8 +179,10 @@
       h += `<div class="group pending"><h3>Guided 50/50 test — round ${st.round} · ${st.suspects.length} suspect${st.suspects.length > 1 ? 's' : ''} left · about ${left} round${left > 1 ? 's' : ''} to go</h3>
         <div style="padding:12px 14px;font-size:14.5px">
         <p style="margin-top:0">This round, <b>${offN} file(s)</b> are temporarily switched off. The game's cache has been cleared for you.</p>
-        <ol><li>Start The Sims 4 and try the thing that was broken (for example, load your custom lot).</li>
-        <li>Quit the game completely.</li><li>Tell the app what happened:</li></ol>
+        <div class="banner" style="background:var(--high-soft)"><b>Don't save the game during a test round.</b> Anything from switched-off CC is removed from a lot when you save it. Your files are safe either way.</div>
+        <ol><li>Start The Sims 4 and try the thing that was broken (for example, load your custom lot). Missing CC and "missing content" messages are expected — some files are off this round.</li>
+        <li>Quit the game <b>without saving</b>.</li>
+        <li>Answer only about your original problem: <b>Still broken</b> = it happened again (e.g. the endless loading screen). <b>Works now</b> = it's gone, even if the lot looks different or shows errors.</li></ol>
         <div class="row-btns" style="justify-content:flex-start"><button class="primary" id="bStill">It's still broken</button><button class="primary" id="bFixed">It works now</button></div>
         <p class="explain" style="margin:12px 0 0">Some mods need other mods to work. If the game complains about missing mods during a round, ignore that and answer only about your original problem.</p>
         <div class="row-btns" style="justify-content:flex-start"><button id="bStop">Stop the test and put everything back</button></div></div></div>`;
@@ -176,12 +190,14 @@
       const n = (s) => buildUnits(s).length, r = (k) => Math.ceil(Math.log2(Math.max(2, k)));
       h += `<div class="panel"><h3 style="margin-top:0">Guided 50/50 test</h3>
         <p>Finds the one mod causing a problem by switching off half your mods each round. You test the game and click whether it's still broken; the app keeps track and puts everything back at the end. Nothing is deleted.</p>
+        <p><b>Don't save the game while a test is running</b> — CC that's switched off would be removed from lots you save. Testing CC also means lots load with some of their CC missing during the test; that's expected.</p>
         <p class="explain">What to test first:</p>
         <div class="row-btns" style="justify-content:flex-start">
           <button class="primary" data-bscope="scripts" ${so ? 'disabled' : ''}>Script mods (${n('scripts')}, ~${r(n('scripts'))} rounds)</button>
-          <button data-bscope="cc" ${so ? 'disabled' : ''}>CC only (${n('cc')}, ~${r(n('cc'))} rounds)</button>
+          <button data-bscope="cc" ${so ? 'disabled' : ''}>CC only — hair, clothes, objects (${n('cc')}, ~${r(n('cc'))} rounds)</button>
           <button data-bscope="all" ${so ? 'disabled' : ''}>Everything (${n('all')}, ~${r(n('all'))} rounds)</button></div>
-        <p class="explain" style="margin:10px 0 0">Tip: for loading screens, crashes and save problems, start with <b>Script mods</b>. If the problem stays even with half of them off every round, run it again with <b>CC only</b>.</p></div>`;
+        <p class="explain" style="margin:8px 0 0">Script mods are always switched off together with their own files and folder, so a mod is never split in half.</p>
+        <p class="explain" style="margin:10px 0 0">Tip: for loading screens, crashes and save problems, start with <b>Script mods</b> — it doesn't remove anything from your lots. If the problem stays even with half of them off every round, run it again with <b>CC only</b>.</p></div>`;
     }
     return h;
   }

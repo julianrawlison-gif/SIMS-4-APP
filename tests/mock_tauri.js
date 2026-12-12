@@ -35,7 +35,7 @@
     watch_logs: () => null,
     holding_dir: ({ modsRoot, part }) => modsRoot.replace(/\\Mods$/, '') + '\\Mods_Disabled_by_Scanner\\' + part,
     clear_cache: ({ modsRoot }) => { const k = modsRoot.replace(/\\Mods$/, '') + '\\localthumbcache.package'; return FS.delete(k); },
-    list_logs: () => [...FS].filter(([a]) => /\\lastException[^\\]*\.txt$/i.test(a)).map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
+    list_logs: () => [...FS].filter(([a]) => /\\last(UI)?Exception[^\\]*\.txt$/i.test(a)).map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
   };
   window.__TAURI__ = {
     core: { invoke: async (cmd, args) => { window.__calls.push([cmd, args]); const h = handlers[cmd]; if (!h) throw 'no ' + cmd; return h(args || {}); } },
