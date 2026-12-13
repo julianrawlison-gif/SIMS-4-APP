@@ -1,0 +1,38 @@
+import asyncio
+from playwright.async_api import async_playwright
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+        pg = await b.new_page(viewport={'width': 1100, 'height': 1400}); errs = []
+        pg.on('pageerror', lambda e: errs.append(str(e)))
+        await pg.add_init_script(path='/home/claude/s4ms-desktop/tests/mock_tauri.js')
+        await pg.goto('file:///home/claude/s4ms-desktop/ui/index.html')
+        await pg.evaluate('window.__seed()'); await pg.wait_for_timeout(300)
+        await pg.click('text=Scan my Mods folder'); await pg.wait_for_selector('#results:not(.hide)'); await pg.wait_for_timeout(1500)
+        await pg.click('#tabs button[data-tab="fix"]'); await pg.wait_for_timeout(200)
+        await pg.evaluate('window.__gameRunning = true')
+        await pg.click('[data-bscope="all"]'); await pg.wait_for_timeout(800)
+        print('blocked while game open:', await pg.evaluate("localStorage.getItem('sims4modscanner.bisect') === null"), '|', (await pg.inner_text('body')).count('still running'))
+        await pg.evaluate('window.__gameRunning = false')
+        await pg.click('[data-bscope="all"]'); await pg.wait_for_timeout(1500)
+        def counts(): return pg.eval_on_selector_all('#tabBody details > summary', 'e=>e.map(x=>x.innerText)')
+        print('round 1:', await counts())
+        await pg.evaluate('window.__gameRunning = true'); await pg.click('#bFixed'); await pg.wait_for_timeout(800)
+        print('answer blocked, still round 1:', 'round 1' in await pg.inner_text('#tabBody h3.') if False else 'round 1 ·' in await pg.inner_text('#tabBody'))
+        await pg.evaluate('window.__gameRunning = false'); await pg.click('#bFixed'); await pg.wait_for_timeout(1500)
+        print('round 2:', await counts())
+        await pg.click('#bStill'); await pg.wait_for_timeout(1500)
+        txt = await pg.inner_text('#tabBody')
+        print('history:', [l for l in txt.split('\n') if l.startswith('Round ')])
+        print('round 3:', await counts())
+        # check sets are consistent with the real disk: everything listed "off" is in the holding folder
+        held = await pg.evaluate("[...window.__FS.keys()].filter(k=>k.includes('Test5050')).length")
+        off = await pg.evaluate("JSON.parse(localStorage.getItem('sims4modscanner.bisect')).disabled.reduce((s,u,_,a)=>s,0)")
+        st = await pg.evaluate("(()=>{const s=JSON.parse(localStorage.getItem('sims4modscanner.bisect'));return s.disabled.reduce((n,u)=>n+s.units[u].length,0)})()")
+        print('files held on disk:', held, '| listed as off:', st)
+        await pg.click('#bCopy'); await pg.wait_for_timeout(300)
+        await pg.screenshot(path='/tmp/round.png', full_page=False)
+        await pg.click('#bStop'); await pg.wait_for_timeout(1200)
+        print('after stop held:', await pg.evaluate("[...window.__FS.keys()].filter(k=>k.includes('Test5050')).length"), '| ERR', errs)
+        await b.close()
+asyncio.run(main())

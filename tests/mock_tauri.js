@@ -31,6 +31,15 @@
       const name = src.split('\\').pop(); put(destDir + '\\' + name, FS.get(src).blob, Date.now()); return [destDir + '\\' + name]; },
     recent_downloads: ({ dir }) => [...FS].filter(([a]) => a.startsWith(dir + '\\') && ['package', 'ts4script', 'zip', 'rar', '7z'].includes(ext(a)))
       .map(([a, f]) => ({ path: a, name: a.split('\\').pop(), size: f.blob.size, mtime: f.mtime })),
+    game_running: () => !!window.__gameRunning,
+    find_names: async ({ files, names }) => { const hits = names.map(() => []);  // mirrors the Rust search (uncompressed/zlib/RefPack)
+      for (let fi = 0; fi < files.length; fi++) { const blob = FS.get(files[fi].path).blob;
+        for (const [pos, size, comp] of files[fi].entries) { let u8 = new Uint8Array(await blob.slice(pos, pos + size).arrayBuffer());
+          if (comp === 0x5A42) u8 = new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+          else if (comp === 0xFFFF || comp === 0xFFFE) u8 = Core.refpack(u8);
+          const t = new TextDecoder('latin1').decode(u8);
+          names.forEach((n, ni) => { if (!hits[ni].includes(fi) && new RegExp('(^|[^A-Za-z0-9_])' + n + '(?![A-Za-z0-9_])').test(t)) hits[ni].push(fi); }); } }
+      return hits; },
     watch_downloads: () => null,
     watch_logs: () => null,
     list_tray: ({ modsRoot }) => { const T = modsRoot.replace(/\\Mods$/, '') + '\\Tray\\'; return [...FS].filter(([a]) => a.startsWith(T)).map(([a, f]) => ({ path: a, name: a.slice(T.length), size: f.blob.size, mtime: f.mtime })); },

@@ -15,6 +15,21 @@ use tauri::{AppHandle, Emitter, Manager};
 const MOD_EXTS: [&str; 5] = ["package", "ts4script", "zip", "rar", "7z"];
 const INSTALL_EXTS: [&str; 2] = ["package", "ts4script"];
 
+/// True for OneDrive/cloud "online-only" placeholders, which Windows would download in full if read.
+fn cloud_only(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let a = m.file_attributes();
+        return a & (0x1000 | 0x40000 | 0x400000) != 0; // OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = m;
+        false
+    }
+}
+
 fn ext_of(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
@@ -201,8 +216,7 @@ async fn move_files(from_root: String, to_root: String, rels: Vec<String>) -> Ve
 // ---------------------------------------------------------------- updates
 
 /// Names of mod files inside a downloaded .zip (to match it against your mods).
-#[tauri::command]
-fn zip_entries(path: String) -> Result<Vec<String>, String> {
+fn zip_entries_impl(path: String) -> Result<Vec<String>, String> {
     let f = File::open(&path).map_err(|e| e.to_string())?;
     let mut z = zip::ZipArchive::new(f).map_err(|e| format!("Can't open zip: {e}"))?;
     let mut names = Vec::new();
@@ -278,8 +292,7 @@ struct Download {
 }
 
 /// Mod-type files in the Downloads folder changed within the last `days` days.
-#[tauri::command]
-fn recent_downloads(dir: String, days: u64) -> Vec<Download> {
+fn recent_downloads_impl(dir: String, days: u64) -> Vec<Download> {
     let cutoff = std::time::SystemTime::now()
         .checked_sub(Duration::from_secs(days * 86_400))
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -293,7 +306,7 @@ fn recent_downloads(dir: String, days: u64) -> Vec<Download> {
         .filter_map(|e| {
             let m = e.metadata().ok()?;
             let mt = mtime_ms(&m);
-            (mt >= cutoff).then(|| Download {
+            (mt >= cutoff && !cloud_only(&m)).then(|| Download {
                 path: e.path().to_string_lossy().to_string(),
                 name: e.file_name().to_string_lossy().to_string(),
                 size: m.len(),
@@ -302,12 +315,12 @@ fn recent_downloads(dir: String, days: u64) -> Vec<Download> {
         })
         .collect();
     out.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal));
+    out.truncate(300); // newest 300 is plenty
     out
 }
 
 /// The game's error logs (lastException*.txt, lastUIException*.txt) in the folder above Mods, newest first.
-#[tauri::command]
-fn list_logs(mods_root: String) -> Vec<Download> {
+fn list_logs_impl(mods_root: String) -> Vec<Download> {
     let Some(dir) = Path::new(&mods_root).parent() else { return Vec::new() };
     let mut out: Vec<Download> = fs::read_dir(dir)
         .map(|rd| rd.filter_map(Result::ok).collect::<Vec<_>>())
@@ -324,6 +337,7 @@ fn list_logs(mods_root: String) -> Vec<Download> {
         })
         .collect();
     out.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal));
+    out.truncate(300);
     out
 }
 
@@ -400,8 +414,7 @@ fn watch_logs(app: AppHandle, mods_root: String) -> Result<(), String> {
 }
 
 /// Lots, rooms and households saved to the Library: .trayitem and .blueprint files in the Tray folder next to Mods.
-#[tauri::command]
-fn list_tray(mods_root: String) -> Vec<Download> {
+fn list_tray_impl(mods_root: String) -> Vec<Download> {
     let Some(dir) = Path::new(&mods_root).parent().map(|p| p.join("Tray")) else { return Vec::new() };
     fs::read_dir(&dir)
         .map(|rd| rd.filter_map(Result::ok).collect::<Vec<_>>())
@@ -427,8 +440,7 @@ fn holding_dir(mods_root: String, part: String) -> Result<String, String> {
 }
 
 /// Delete the game's thumbnail cache (the game rebuilds it). Returns true if a file was removed.
-#[tauri::command]
-fn clear_cache(mods_root: String) -> Result<bool, String> {
+fn clear_cache_impl(mods_root: String) -> Result<bool, String> {
     let base = Path::new(&mods_root).parent().ok_or("No folder above Mods")?;
     let f = base.join("localthumbcache.package");
     if f.is_file() {
@@ -436,6 +448,137 @@ fn clear_cache(mods_root: String) -> Result<bool, String> {
         return Ok(true);
     }
     Ok(false)
+}
+
+#[tauri::command]
+async fn zip_entries(path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || zip_entries_impl(path)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn recent_downloads(dir: String, days: u64) -> Result<Vec<Download>, String> {
+    tauri::async_runtime::spawn_blocking(move || recent_downloads_impl(dir, days)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_logs(mods_root: String) -> Result<Vec<Download>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_logs_impl(mods_root)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_tray(mods_root: String) -> Result<Vec<Download>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_tray_impl(mods_root)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clear_cache(mods_root: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || clear_cache_impl(mods_root)).await.map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------- object search
+
+/// EA's RefPack (QFS) decompression, used by some package resources.
+fn refpack(src: &[u8]) -> Option<Vec<u8>> {
+    let big = src.first()? & 0x80 != 0;
+    let mut p = 2usize;
+    let mut size = 0usize;
+    for _ in 0..(if big { 4 } else { 3 }) {
+        size = size * 256 + *src.get(p)? as usize;
+        p += 1;
+    }
+    let mut out = Vec::with_capacity(size.min(64 << 20));
+    while p < src.len() && out.len() < size {
+        let b0 = src[p] as usize;
+        p += 1;
+        let (plain, copy, off);
+        if b0 < 0x80 {
+            let b1 = *src.get(p)? as usize; p += 1;
+            plain = b0 & 3; copy = ((b0 & 0x1C) >> 2) + 3; off = ((b0 & 0x60) << 3) + b1 + 1;
+        } else if b0 < 0xC0 {
+            let (b1, b2) = (*src.get(p)? as usize, *src.get(p + 1)? as usize); p += 2;
+            plain = (b1 & 0xC0) >> 6; copy = (b0 & 0x3F) + 4; off = ((b1 & 0x3F) << 8) + b2 + 1;
+        } else if b0 < 0xE0 {
+            let (b1, b2, b3) = (*src.get(p)? as usize, *src.get(p + 1)? as usize, *src.get(p + 2)? as usize); p += 3;
+            plain = b0 & 3; copy = ((b0 & 0x0C) << 6) + b3 + 5; off = ((b0 & 0x10) << 12) + (b1 << 8) + b2 + 1;
+        } else if b0 < 0xFC {
+            plain = ((b0 & 0x1F) << 2) + 4; copy = 0; off = 0;
+        } else {
+            plain = b0 & 3; copy = 0; off = 0;
+        }
+        out.extend_from_slice(src.get(p..p + plain)?);
+        p += plain;
+        for _ in 0..copy {
+            let v = *out.get(out.len().checked_sub(off)?)?;
+            out.push(v);
+        }
+        if b0 >= 0xFC { break; }
+    }
+    Some(out)
+}
+
+#[derive(serde::Deserialize)]
+struct SearchFile {
+    path: String,
+    entries: Vec<(u64, u32, u16)>, // (position, stored size, compression)
+}
+
+/// Find which files mention each object name inside their object definitions/tuning.
+/// Returns, for each name, the indexes (into `files`) of the files that contain it.
+fn find_names_impl(files: &[SearchFile], names: &[String]) -> Vec<Vec<usize>> {
+    let pats: Vec<&[u8]> = names.iter().map(|n| n.as_bytes()).collect();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut hits = vec![Vec::new(); names.len()];
+    for (fi, f) in files.iter().enumerate() {
+        let Ok(mut fh) = File::open(&f.path) else { continue };
+        if fh.metadata().map(|m| cloud_only(&m)).unwrap_or(false) { continue; }
+        let mut found = vec![false; names.len()];
+        for &(pos, size, comp) in &f.entries {
+            let mut raw = vec![0u8; size as usize];
+            if fh.seek(SeekFrom::Start(pos)).is_err() || fh.read_exact(&mut raw).is_err() { continue; }
+            let data = match comp {
+                0 => Some(raw),
+                0x5A42 => { let mut d = Vec::new(); flate2::read::ZlibDecoder::new(&raw[..]).read_to_end(&mut d).ok().map(|_| d) }
+                0xFFFF | 0xFFFE => refpack(&raw),
+                _ => None,
+            };
+            let Some(d) = data else { continue };
+            for (ni, p) in pats.iter().enumerate() {
+                if found[ni] || p.is_empty() || d.len() < p.len() { continue; }
+                found[ni] = d.windows(p.len()).enumerate().any(|(i, w)| w == *p
+                    && (i == 0 || !word(d[i - 1]))
+                    && d.get(i + p.len()).map_or(true, |&c| !word(c)));
+            }
+        }
+        for (ni, &yes) in found.iter().enumerate() { if yes { hits[ni].push(fi); } }
+    }
+    hits
+}
+
+#[tauri::command]
+async fn find_names(files: Vec<SearchFile>, names: Vec<String>) -> Result<Vec<Vec<usize>>, String> {
+    tauri::async_runtime::spawn_blocking(move || find_names_impl(&files, &names)).await.map_err(|e| e.to_string())
+}
+
+/// Is The Sims 4 running? It only reads the Mods folder when it starts, so test rounds need a full restart.
+fn game_running_impl() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        return std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("\"ts4_"))
+            .unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+#[tauri::command]
+async fn game_running() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(game_running_impl).await.map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -458,6 +601,8 @@ pub fn run() {
             recent_downloads,
             list_logs,
             list_tray,
+            find_names,
+            game_running,
             clear_cache,
             watch_downloads,
             watch_logs
@@ -487,11 +632,31 @@ mod tests {
         let h = holding_dir(m.clone(), "ScriptsOff".into()).unwrap();
         assert_eq!(PathBuf::from(h), d.join("The Sims 4").join("Mods_Disabled_by_Scanner").join("ScriptsOff"));
         assert!(holding_dir(m.clone(), "../x".into()).is_err());
-        assert!(!clear_cache(m.clone()).unwrap());
+        assert!(!clear_cache_impl(m.clone()).unwrap());
         fs::write(d.join("The Sims 4").join("localthumbcache.package"), b"c").unwrap();
-        assert!(clear_cache(m).unwrap() && !d.join("The Sims 4").join("localthumbcache.package").exists());
+        assert!(clear_cache_impl(m).unwrap() && !d.join("The Sims 4").join("localthumbcache.package").exists());
         assert!(is_log_name(Path::new("lastException_123.txt")) && is_log_name(Path::new("lastUIException.txt")));
         assert!(!is_log_name(Path::new("lastException.html")) && !is_log_name(Path::new("notes.txt")));
+    }
+
+    #[test]
+    fn finds_object_names_in_compressed_resources() {
+        use std::io::Write;
+        let d = tmp("names");
+        let p = d.join("x.package");
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(b"..object_bedDoubleC_01..").unwrap();
+        let zl = z.finish().unwrap();
+        let rp = [0x10u8, 0xFB, 0, 0, 10, 0x0F, 2, 97, 98, 99, 0xFD, 88]; // "abcabcabcX"
+        let mut bytes = b"object_lampX_1 plain".to_vec();
+        let (zpos, rpos) = (bytes.len() as u64, (bytes.len() + zl.len()) as u64);
+        bytes.extend_from_slice(&zl);
+        bytes.extend_from_slice(&rp);
+        fs::write(&p, &bytes).unwrap();
+        let files = vec![SearchFile { path: p.to_string_lossy().into(), entries: vec![(0, 20, 0), (zpos, zl.len() as u32, 0x5A42), (rpos, rp.len() as u32, 0xFFFF)] }];
+        let names = vec!["object_bedDoubleC_01".to_string(), "object_lampX".to_string(), "abcabcabcX".to_string(), "missing".to_string()];
+        let h = find_names_impl(&files, &names);
+        assert_eq!(h, vec![vec![0], vec![], vec![0], vec![]]); // "object_lampX" must not match "object_lampX_1"
     }
 
     #[test]
@@ -534,7 +699,7 @@ mod tests {
             z.start_file("readme.txt", o).unwrap(); z.write_all(b"hi").unwrap();
             z.finish().unwrap();
         }
-        assert_eq!(zip_entries(zp.to_string_lossy().into()).unwrap(), vec!["mod_v2.package".to_string()]);
+        assert_eq!(zip_entries_impl(zp.to_string_lossy().into()).unwrap(), vec!["mod_v2.package".to_string()]);
         let out = tauri::async_runtime::block_on(install_update(
             zp.to_string_lossy().into(), mods.to_string_lossy().into(), "Gameplay".into())).unwrap();
         assert_eq!(out.len(), 1);

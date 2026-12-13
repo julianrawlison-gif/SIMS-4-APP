@@ -71,8 +71,11 @@
     catch (err) { $('prog').classList.add('hide'); toast(String(err), true); return; }
     isDemo = false;
     await run(list.map((e) => ({ path: e.path, file: new DiskFile(e) })), keepTab);
-    if (!checkedOnce && dirs.downloads) { checkedOnce = true; checkDownloads(true); }
-    loadDesktopLogs(false).then(startLogWatch);
+    // After-scan checks run one at a time in the background, so the window stays usable.
+    (async () => {
+      try { await loadDesktopLogs(false); await startLogWatch(); } catch (err) { console.warn('log check failed', err); }
+      if (!checkedOnce && dirs.downloads) { checkedOnce = true; try { await checkDownloads(true); } catch (err) { console.warn('downloads check failed', err); } }
+    })();
   }
 
   // ---------- quarantine ----------
@@ -130,18 +133,18 @@
     qlog().forEach((b) => b.modsRoot === modsRoot && b.items.forEach((i) => { if (!i.updated && !i.extraCopy) t.push({ ...i, inMods: false, flagged: true }); }));
     return t;
   }
-  async function handleDownload(d, quiet) {
+  async function handleDownload(d, quiet, tgts) {
     if (!modsRoot || !R) return;
     const key = d.path + '|' + d.mtime;
     if (pending.has(d.path) || load(DKEY, []).includes(key)) return;
     const ext = d.name.split('.').pop().toLowerCase();
     const archive = ['zip', 'rar', '7z'].includes(ext);
     let inner = [];
-    if (ext === 'zip') { try { inner = await invoke('zip_entries', { path: d.path }); } catch { inner = []; } }
+    if (ext === 'zip' && d.size < 500e6) { try { inner = await invoke('zip_entries', { path: d.path }); } catch { inner = []; } }
     const cands = (ext === 'zip' ? inner : archive ? [] : [d.name]).map((n) => ({ ext: n.split('.').pop().toLowerCase(), norm: Core.normName(n) }));
     const zipNorm = archive ? Core.normName(d.name.replace(/\.(zip|rar|7z)$/i, '')) : '';
     let best = null;
-    for (const t of targets()) {
+    for (const t of (tgts || targets())) {
       if (!t.norm || t.norm.length < 4) continue;
       const hit = cands.some((c) => c.ext === t.ext && c.norm === t.norm) || (archive && zipNorm === t.norm);
       if (!hit) continue;
@@ -151,14 +154,15 @@
     if (!best) return;
     pending.set(d.path, { d, t: best, ext, inner, key });
     if (!quiet) toast(`New download: ${d.name} looks like an update for ${best.name}.`, false, [['Review & install', goUpdates]]);
-    if (R) render();
+    if (R && !quiet) render();
   }
   async function checkDownloads(quiet) {
     if (!dirs.downloads) return toast('Couldn\'t find your Downloads folder.', true);
     let list = [];
     try { list = await invoke('recent_downloads', { dir: dirs.downloads, days: 30 }); } catch (err) { return toast(String(err), true); }
     const before = pending.size;
-    for (const d of list) await handleDownload(d, true);
+    const tgts = targets(); // build once, not once per download
+    for (const d of list) await handleDownload(d, true, tgts);
     const n = pending.size - before;
     if (n) toast(`Found ${n} mod update(s) in your Downloads folder.`, false, [['Review & install', goUpdates]]);
     else if (!quiet) toast('No new mod updates in your Downloads folder from the last 30 days.');

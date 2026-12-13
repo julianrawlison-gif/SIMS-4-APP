@@ -115,7 +115,9 @@
   async function readDesktopLog(path) {
     const l = logFiles.find((x) => x.path === path); if (!l) return;
     logPick = path;
-    const buf = await invoke('read_range', { path, start: 0, len: l.size });
+    const cap = 8e6; // very large logs: the newest 8 MB holds the recent errors
+    const start = l.size > cap ? l.size - cap : 0;
+    const buf = await invoke('read_range', { path, start, len: l.size - start });
     loadLogTexts([{ name: l.name, text: new TextDecoder().decode(buf), mtime: l.mtime }]);
   }
   async function loadDesktopLogs(force) {

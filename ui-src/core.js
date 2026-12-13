@@ -470,10 +470,23 @@ const Core = (() => {
     if (!names.length || !R) return found;
     const want = names.map((n) => ({ n, re: new RegExp('(^|[^A-Za-z0-9_])' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![A-Za-z0-9_])') }));
     const pk = R.files.filter((f) => f.pkg && f.pkg.ok && f.pkg.objEntries && f.pkg.objEntries.length);
+    // Desktop: let the native backend read everything in a few large batches (far fewer round trips).
+    if (pk.length && pk[0].file && pk[0].file.abs && typeof window !== 'undefined' && window.__TAURI__) {
+      const invoke = window.__TAURI__.core.invoke; let done = 0;
+      for (let i = 0; i < pk.length; i += 50) {
+        const batch = pk.slice(i, i + 50);
+        const hits = await invoke('find_names', { names, files: batch.map((f) => ({ path: f.file.abs, entries: f.pkg.objEntries.map((e) => [e.pos, e.size, e.comp]) })) });
+        hits.forEach((idxs, ni) => idxs.forEach((k) => found.get(names[ni]).push(batch[k].id)));
+        done += batch.length; onProgress({ done, total: pk.length });
+      }
+      return found;
+    }
     const dec = new TextDecoder('latin1'); let done = 0;
-    await pool(pk, 6, async (f) => {
+    await pool(pk, 3, async (f) => {
       try {
+        let n = 0;
         for (const e of f.pkg.objEntries) {
+          if (++n % 200 === 0) await new Promise((r) => setTimeout(r, 0)); // keep the window responsive
           const text = dec.decode(await resourceData(f.file, e));
           for (const w of want) if (w.re.test(text) && !found.get(w.n).includes(f.id)) found.get(w.n).push(f.id);
         }

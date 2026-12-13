@@ -54,10 +54,16 @@
     const dir = await holdDir(part);
     try { return { dir, rels: (await invoke('list_files', { root: dir })).map(relOf) }; } catch { return { dir, rels: [] }; }
   }
+  async function gameClosed() { // the game reads Mods only at launch, so moving files while it runs gives misleading results
+    let on = false; try { on = await invoke('game_running'); } catch {}
+    if (on) toast('The Sims 4 is still running. Quit the game fully (back to the desktop) first, then click again. The game only reads your Mods folder when it starts, so each round needs a fresh launch.', true);
+    return !on;
+  }
   const busy = async (msg, fn) => { fixBusy = msg; if (R) render(); try { await fn(); } finally { fixBusy = ''; if (R) render(); } };
 
   // ---------- script mods switch ----------
   async function scriptsOff() {
+    if (!(await gameClosed())) return;
     if (bstate()) return toast('Finish or stop the 50/50 test first.', true);
     const rels = R.files.filter((f) => f.kind === 'script').map((f) => f.rel);
     if (!rels.length) return toast('No script mods found in your Mods folder.');
@@ -71,6 +77,7 @@
     });
   }
   async function scriptsOn() {
+    if (!(await gameClosed())) return;
     await busy('Turning script mods back on…', async () => {
       const { dir, rels } = await listHeld('ScriptsOff');
       const r = await moveSet(dir, modsRoot, rels);
@@ -116,6 +123,7 @@
     if (load(SKEY, null)) return toast('Turn script mods back on before starting a 50/50 test.', true);
     const units = buildUnits(scope);
     if (units.length < 2) return toast('Not enough files to split for that choice.', true);
+    if (!(await gameClosed())) return;
     await busy('Setting up round 1…', async () => {
       const st = { modsRoot, scope, units, suspects: units.map((_, i) => i), disabled: [], round: 1, total: Math.ceil(Math.log2(units.length)), hold: await holdDir('Test5050'), started: Date.now() };
       const r = await applyDisabled(st, st.suspects.slice(0, Math.ceil(st.suspects.length / 2)));
@@ -125,15 +133,17 @@
   }
   async function bisectAnswer(stillBroken) {
     const st = bstate(); if (!st) return;
+    if (!(await gameClosed())) return;
     await busy('Setting up the next round…', async () => {
       const D = new Set(st.disabled), on = st.suspects.filter((u) => !D.has(u));
       const next = stillBroken ? on : st.suspects.filter((u) => D.has(u)); // the problem lives in this half
+      st.history = (st.history || []).concat([{ round: st.round, off: st.disabled.length, files: st.disabled.reduce((s, u) => s + st.units[u].length, 0), broken: stillBroken, when: Date.now() }]);
       if (stillBroken && !on.length) return toast('Nothing left enabled to blame — the problem may not be caused by these files. Stop the test to restore everything.', true);
       if (next.length === 1) { // found it: put everything back and select the culprit
         const r = await applyDisabled(st, []); if (!r.ok) return toast(r.error, true);
         store(BKEY, null);
         const culprit = st.units[next[0]];
-        store('sims4modscanner.lastculprit', { rels: culprit, when: Date.now() });
+        store('sims4modscanner.lastculprit', { rels: culprit, when: Date.now(), history: st.history });
         await scanDir(modsRoot, true);
         sel = new Set(R.files.filter((f) => culprit.includes(f.rel)).map((f) => f.id));
         tab = 'fix'; render();
@@ -147,6 +157,7 @@
   }
   async function bisectStop() {
     const st = bstate(); if (!st) return;
+    if (!(await gameClosed())) return;
     await busy('Putting everything back…', async () => {
       const { dir, rels } = await listHeld('Test5050');
       const r = await moveSet(dir, modsRoot, rels);
@@ -154,6 +165,31 @@
       store(BKEY, null); toast(`Test stopped. ${rels.length} file(s) put back in your Mods folder.`);
       await scanDir(modsRoot, true);
     });
+  }
+
+  // What's off, what's still suspected, and the answers so far, so a test can be checked or resumed.
+  function roundSets(st) {
+    const D = new Set(st.disabled), S = new Set(st.suspects);
+    const files = (us) => us.flatMap((u) => st.units[u]);
+    return { off: files(st.disabled), on: files(st.suspects.filter((u) => !D.has(u))), cleared: files(st.units.map((_, i) => i).filter((u) => !S.has(u))) };
+  }
+  function roundDetails(st) {
+    const s = roundSets(st), li = (rels) => rels.map((r) => `<li><code>${esc(r)}</code></li>`).join('');
+    const list = (title, rels, note, open) => rels.length ? `<details ${open ? 'open' : ''} style="margin:6px 0"><summary><b>${title} (${rels.length})</b> — ${note}</summary><ul style="max-height:260px;overflow:auto;margin:6px 0;font-size:13px">${li(rels)}</ul></details>` : '';
+    const hist = (st.history || []).map((x) => `<li>Round ${x.round}: ${x.files} file(s) off → <b>${x.broken ? "still broken" : 'worked'}</b></li>`).join('');
+    return `<div style="margin:8px 0 12px">
+      ${hist ? `<p style="margin:0 0 4px"><b>Your answers so far</b></p><ul style="margin:0 0 8px;font-size:13.5px">${hist}</ul>` : ''}
+      ${list('Switched off this round', s.off, `in <code>Mods_Disabled_by_Scanner\\Test5050</code>`, false)}
+      ${list('Still on and still suspected', s.on, 'in your Mods folder', false)}
+      ${list('Already cleared', s.cleared, 'ruled out by earlier rounds and back in Mods', false)}
+      <button id="bCopy">Copy this round's file list</button>
+      <p class="explain" style="margin:6px 0 0">The test is saved as you go: you can close this app or restart your PC and it picks up at this round. Just don't move files in or out of Mods yourself during the test.</p></div>`;
+  }
+  function roundTsv(st) {
+    const s = roundSets(st), rows = [['Status', 'File']];
+    s.off.forEach((r) => rows.push(['Off this round', r])); s.on.forEach((r) => rows.push(['On, still suspected', r])); s.cleared.forEach((r) => rows.push(['Cleared', r]));
+    const head = `Round ${st.round}, ${st.suspects.length} suspects left\r\n` + (st.history || []).map((x) => `Round ${x.round}: ${x.files} off -> ${x.broken ? 'still broken' : 'worked'}`).join('\r\n');
+    return head + '\r\n\r\n' + rows.map((r) => r.join('\t')).join('\r\n');
   }
 
   // ---------- tab ----------
@@ -181,6 +217,7 @@
       h += `<div class="group pending"><h3>Guided 50/50 test — round ${st.round} · ${st.suspects.length} suspect${st.suspects.length > 1 ? 's' : ''} left · about ${left} round${left > 1 ? 's' : ''} to go</h3>
         <div style="padding:12px 14px;font-size:14.5px">
         <p style="margin-top:0">This round, <b>${offN} file(s)</b> are temporarily switched off. The game's cache has been cleared for you.</p>
+        ${roundDetails(st)}
         <div class="banner" style="background:var(--high-soft)"><b>Don't save the game during a test round.</b> Anything from switched-off CC is removed from a lot when you save it. Your files are safe either way.</div>
         <ol><li>Start The Sims 4 and try the thing that was broken (for example, load your custom lot). Missing CC and "missing content" messages are expected — some files are off this round.</li>
         <li>Quit the game <b>without saving</b>.</li>
@@ -206,7 +243,7 @@
   function bindFixTab() {
     const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
     on('scriptsOff', scriptsOff); on('scriptsOn', scriptsOn);
-    on('bStill', () => bisectAnswer(true)); on('bFixed', () => bisectAnswer(false)); on('bStop', bisectStop);
+    on('bStill', () => bisectAnswer(true)); on('bFixed', () => bisectAnswer(false)); on('bStop', bisectStop); on('bCopy', () => { const st = bstate(); if (st) copy($('bCopy'), roundTsv(st)); });
     on('clearResult', () => { store('sims4modscanner.lastculprit', null); render(); });
     document.querySelectorAll('#tabBody [data-bscope]').forEach((b) => b.onclick = () => bisectStart(b.dataset.bscope));
   }
