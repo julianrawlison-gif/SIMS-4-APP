@@ -35,6 +35,8 @@
   code { background: var(--bg); padding: 1px 6px; border-radius: 5px; font-size: 13px; word-break: break-all; }
   button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 8px 14px; border-radius: 9px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
+  .selrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+  .selrow span { color: var(--muted); font-size: 13.5px; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   .primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; padding: 10px 18px; }
   .primary:hover { filter: brightness(1.05); }
@@ -154,6 +156,7 @@
 
 <div class="bar" id="bar"><div class="in">
   <div class="count" id="selCount"></div>
+  <button id="selRec" title="Tick every file the scan marked as safe to remove: extra copies, older versions, duplicates inside merged files and broken files">Select recommended</button>
   <button id="selNone">Clear selection</button>
   <button id="csv">Copy report</button>
   <button class="primary" id="clean">Quarantine selected files…</button>
@@ -308,7 +311,11 @@
     ].join('');
     $('tabs').innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}" class="${tab === k ? 'on' : ''}">${l}${k === 'overview' || (['logs', 'fix'].includes(k) && !c[k]) ? '' : k === 'fix' ? ' ●' : ` (${c[k]})`}</button>`).join('');
     document.querySelectorAll('[data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); });
+    SELSETS = {};
     $('tabBody').innerHTML = BODY[tab]();
+    document.querySelectorAll('#tabBody [data-selall]').forEach((el) => el.onclick = () => { (SELSETS[el.dataset.selall] || []).forEach((id) => sel.add(id)); render(); });
+    document.querySelectorAll('#tabBody [data-selolder]').forEach((el) => el.onclick = () => { R.conflicts.forEach((c) => sel.add(R.files[c.a].mtime <= R.files[c.b].mtime ? c.a : c.b)); render(); });
+    document.querySelectorAll('#tabBody [data-selnone]').forEach((el) => el.onclick = () => { (SELSETS[el.dataset.selnone] || []).forEach((id) => sel.delete(id)); render(); });
     document.querySelectorAll('#tabBody [data-tab]').forEach((el) => el.onclick = () => { tab = el.dataset.tab; render(); window.scrollTo({ top: $('tabs').offsetTop - 20 }); });
     bindLogsTab();
     if (DESKTOP) bindFixTab();
@@ -318,9 +325,17 @@
     if ($('copyList')) $('copyList').onclick = () => copy($('copyList'), updateIds().map((id) => {
       const f = R.files[id], u = getLink(f); return `☐ ${f.name}  —  ${u || 'no page saved yet'}`; }).join('\r\n'));
     document.querySelectorAll('#tabBody input[data-id]').forEach((el) => el.onchange = () => {
-      const id = +el.dataset.id; el.checked ? sel.add(id) : sel.delete(id); syncChecks(id, el.checked); updateBar();
+      const id = +el.dataset.id; el.checked ? sel.add(id) : sel.delete(id); syncChecks(id, el.checked); updateBar(); syncSelRows();
     });
     updateBar();
+  }
+  function syncSelRows() {
+    document.querySelectorAll('#tabBody .selrow').forEach((row) => {
+      if (!row.querySelector('[data-selall]')) return;
+      const key = row.querySelector('[data-selall]').dataset.selall, ids = SELSETS[key] || [], on = ids.filter((id) => sel.has(id)).length;
+      row.querySelector('[data-selall]').disabled = on === ids.length; row.querySelector('[data-selnone]').disabled = !on;
+      const s = row.querySelector('span'); s.textContent = s.textContent.replace(/^[\d,]+ of [\d,]+ selected/, `${on.toLocaleString()} of ${ids.length.toLocaleString()} selected`);
+    });
   }
   function syncChecks(id, on) { document.querySelectorAll(`#tabBody input[data-id="${id}"]`).forEach((el) => el.checked = on); }
 
@@ -334,6 +349,16 @@
   }
   const none = (msg) => `<div class="group"><div class="empty">✓ ${msg}</div></div>`;
   const CAP = 400;
+  // "Select all" row for a list. ids = every file in the list that can safely be ticked (never the copy we keep).
+  let SELSETS = {};
+  function selRow(key, ids, note = '') {
+    if (!ids.length) return '';
+    SELSETS[key] = ids;
+    const on = ids.filter((id) => sel.has(id)).length;
+    return `<div class="selrow"><button data-selall="${key}" ${on === ids.length ? 'disabled' : ''}>Select all (${ids.length.toLocaleString()})</button>
+      <button data-selnone="${key}" ${on ? '' : 'disabled'}>Unselect all</button>
+      <span>${on.toLocaleString()} of ${ids.length.toLocaleString()} selected${note ? ' · ' + note : ''}</span></div>`;
+  }
   const capNote = (n) => n > CAP ? `<p class="explain">Showing the first ${CAP} of ${n}. <b>Copy report</b> includes all of them.</p>` : '';
 
   const BODY = {
@@ -359,29 +384,36 @@
     exact() {
       if (!R.exactDupes.length) return none('No exact duplicates.');
       return `<p class="explain">These files are identical copies (same bytes). The game loads both, which wastes load time and can cause odd behavior. The extra copies are pre-selected.</p>` +
+        selRow('exact', R.exactDupes.flatMap((g) => g.ids.filter((id) => id !== g.keep)), 'the copy marked Keep is never selected') +
         R.exactDupes.slice(0, CAP).map((g) => `<div class="group"><h3>${g.ids.length} identical copies · ${fmtSize(g.size)} each</h3>
           ${g.ids.map((id) => item(id, { keep: id === g.keep })).join('')}</div>`).join('') + capNote(R.exactDupes.length);
     },
     versions() {
       if (!R.versionGroups.length) return none('No mod is installed more than once.');
       return `<p class="explain">The same mod appears more than once with different contents — usually an old version left behind after updating. The newest (by ${'version number or file date'}) is kept; older ones are pre-selected.</p>` +
+        selRow('versions', R.versionGroups.flatMap((g) => g.ids.filter((id) => id !== g.keep)), 'the newest version is never selected') +
         R.versionGroups.slice(0, CAP).map((g) => `<div class="group"><h3>${esc(R.files[g.keep].name)} <span style="font-weight:400;color:var(--muted)">— ${esc(g.reasons.join('; '))}. Newest chosen by ${g.by}.</span></h3>
           ${g.ids.map((id) => item(id, { keep: id === g.keep, pill: id === g.keep ? null : 'high', note: id === g.keep ? '' : 'Older version' })).join('')}</div>`).join('') + capNote(R.versionGroups.length);
     },
     merged() {
       if (!R.contained.length) return none('No unmerged files duplicated inside merged packages.');
       return `<p class="explain">Every resource in these files, with identical content, is also inside a bigger (merged) package, so you have the same thing twice. The smaller file is pre-selected; keep it instead if you'd rather unmerge.</p>` +
+        selRow('merged', [...new Set(R.contained.map((c) => c.inner))].filter((id) => !R.contained.some((c) => c.outer === id)), 'merged packages are never selected') +
         R.contained.slice(0, CAP).map((c) => `<div class="group"><h3>Contained in ${esc(R.files[c.outer].name)} (${c.n} resource${c.n > 1 ? 's' : ''})</h3>
           ${item(c.inner, { pill: 'medium', note: 'Duplicate of content inside the merged file' })}${item(c.outer, { keep: true, note: `Merged package — ${R.files[c.outer].pkg.count.toLocaleString()} resources` })}</div>`).join('') + capNote(R.contained.length);
     },
     outdated() {
       if (!R.outdated.length) return none('Nothing looks outdated.');
       return `<p class="explain">Flagged by: an older copy next to a newer one, a match with your known-broken list, or a file date before the patch date in Settings (${esc($('patch').value || 'not set')}). Script mods (.ts4script) are the ones that usually break. Check each creator's page before removing — not pre-selected unless a newer copy exists.</p>` +
+        selRow('outdated', R.outdated.map((o) => o.id), 'check for updates first — some may be the only copy') +
         `<div class="group">${R.outdated.slice(0, CAP).map((o) => item(o.id, { pill: o.level, note: o.reasons.map(esc).join('<br>') })).join('')}</div>` + capNote(R.outdated.length);
     },
     conflicts() {
       if (!R.conflicts.length) return none('No mods overriding each other.');
       return `<p class="explain">These pairs change the exact same game data (same tuning, interaction, or asset). Only one version wins, so one mod silently doesn't work — or things break. Often intentional for default replacements; otherwise pick one. Nothing is pre-selected.</p>` +
+        selRow('conflicts', [...new Set(R.conflicts.flatMap((c) => [c.a, c.b]))], 'this ticks <b>both</b> files in each pair') +
+        `<div class="selrow" style="margin-top:-4px"><button data-selolder="1">Select the older file in each pair (${new Set(R.conflicts.map((c) => R.files[c.a].mtime <= R.files[c.b].mtime ? c.a : c.b)).size})</button>
+          <span>keeps the newer of the two</span></div>` +
         R.conflicts.slice(0, CAP).map((c) => `<div class="group"><h3><span class="pill p-${c.level}">${c.level}</span>
           ${c.kind === 'internal' ? `Optional override inside the same mod (usually intentional) — ${c.n.toLocaleString()} resource(s): ${esc(c.types.join(', '))}` : c.kind === 'script' ? `Both include the same Python module(s): <code>${esc(c.types.join(', '))}</code>` : `${c.n.toLocaleString()} shared resource(s): ${esc(c.types.join(', '))}`}</h3>
           ${item(c.a)}${item(c.b)}</div>`).join('') + capNote(R.conflicts.length);
@@ -396,11 +428,13 @@
       return `<p class="explain">Everything flagged as outdated or selected for quarantine. Click <b>Find update</b> to search for each one, then save the creator's page so next time it's one click. ${saved} of ${ids.length} have a saved page. Tip: scan your quarantine folder later and every mod in it lands here.</p>
         ${dt}
         <div class="row-btns" style="justify-content:flex-start;margin:0 0 12px"><button id="copyList">Copy checklist</button></div>
+        ${selRow('updates', ids)}
         <div class="group">${ids.slice(0, CAP).map((id) => item(id, { note: getLink(R.files[id]) ? `Saved page: ${esc(getLink(R.files[id]))}` : '' })).join('')}</div>` + capNote(ids.length);
     },
     problems() {
       if (!R.problems.length) return none('No folder or broken-file problems.');
       return `<p class="explain">Broken files are pre-selected. Files in the wrong place should be <b>moved</b>, not deleted — fix those by hand.</p>` +
+        selRow('problems', R.problems.map((p) => p.id)) +
         `<div class="group">${R.problems.slice(0, CAP).map((p) => item(p.id, { pill: p.level, note: esc(p.msg) })).join('')}</div>` + capNote(R.problems.length);
     },
   };
@@ -412,6 +446,7 @@
     $('clean').disabled = !n;
   }
   $('selNone').onclick = () => { sel.clear(); render(); };
+  $('selRec').onclick = () => { R.suggested.forEach((id) => sel.add(id)); render(); };
 
   // ---------- find update ----------
   const LKEY = 'sims4modscanner.links';

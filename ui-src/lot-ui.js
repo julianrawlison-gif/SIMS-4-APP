@@ -74,7 +74,7 @@
           <p class="explain" style="margin:6px 0 0">Test in a copy of your save, and don't save during rounds. Each round, load this lot and answer whether it's still stuck.</p>`;
       }
       h += `</div></div>`;
-      if (flagged.length) h += `<div class="group pending"><h3>Flagged files used on this lot — check these first</h3>${flagged.map(([id, f]) => item(id, { pill: 'high', note: esc(f.join(' · ')) + ` · used by ${cc.files.get(id).objects} object(s) on the lot` })).join('')}</div>`;
+      if (flagged.length) h += `<div class="group pending"><h3>Flagged files used on this lot — check these first</h3><div style="padding:10px 14px 0">${selRow('lotflag', flagged.map(([id]) => id), 'duplicates are safe; check outdated or overriding files first')}</div>${flagged.map(([id, f]) => item(id, { pill: 'high', note: esc(f.join(' · ')) + ` · used by ${cc.files.get(id).objects} object(s) on the lot` })).join('')}</div>`;
       if (ids.length) h += `<div class="group"><details><summary style="padding:10px 14px;cursor:pointer;font-weight:600">All ${ids.length} CC files this lot uses</summary>
         ${ids.sort((a, b) => cc.files.get(b).objects - cc.files.get(a).objects).slice(0, CAP).map((id) => item(id, { note: `${cc.files.get(id).objects} object(s) on the lot` })).join('')}</details></div>`;
       return h;
